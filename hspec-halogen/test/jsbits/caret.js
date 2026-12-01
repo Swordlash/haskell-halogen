@@ -12,6 +12,15 @@ function halogen_caret_type() {
   return rows;
 }
 
+// Dispatches a keydown of Shift to the Caret example's field, which changes
+// nothing in it.
+function halogen_caret_press() {
+  const field = document.querySelector('.caret-field');
+  if (!field) return -1;
+  field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Shift', bubbles: true}));
+  return 0;
+}
+
 // Calls release, which lets the Caret example's waiting action go on and
 // returns once that action's long render has begun and been preempted, and
 // then, in the same task, types into the field as halogen_caret_type does.

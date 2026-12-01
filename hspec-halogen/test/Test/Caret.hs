@@ -18,6 +18,12 @@ spec m = do
     -- puts it.
     getProperty field "selectionStart" `shouldReturn` "3"
 
+  it "shows a text the program set while a key the component ignores waited" $ runPage $ do
+    ui <- mount m Caret.component ()
+    find ui ".caret-press-during-render" >>= click
+    find ui ".caret-text" >>= (`shouldHaveText` "set")
+    find ui ".caret-field" >>= (`getProperty` "value") >>= (`shouldBe` "set")
+
   -- Only on WebAssembly: there the listener lets a preempted render finish
   -- inside the dispatch. The JavaScript backend's listener cannot, and
   -- the release this needs returns there before the render has begun.

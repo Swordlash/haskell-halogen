@@ -14,11 +14,13 @@
 -- program does not do that. In a browser, hspec-halogen's Caret tests make
 -- the render of an older state the two ways a page can: a render that
 -- types into the field itself (both backends), and a key while a long
--- render is preempted (WebAssembly only). A second key between that render
--- and the action, as 'typedAround' types, cannot happen on WebAssembly,
--- where the key's dispatch waits for both; on the JavaScript backend it
--- needs the loop's thread preempted across the page's tasks, which a test
--- cannot arrange.
+-- render is preempted (WebAssembly only). They check the caret, and a write
+-- skipped while a key the component ignores waited. The cases of an edit
+-- the component turns down could be made the same way, and are left here.
+-- A second key between that render and the action, as 'typedAround' types,
+-- cannot be made in a browser: on WebAssembly the key's dispatch waits for
+-- both, and on the JavaScript backend it needs the loop's thread preempted
+-- across the page's tasks, which a test cannot arrange.
 module Test.TypedValue (spec) where
 
 import Prelude

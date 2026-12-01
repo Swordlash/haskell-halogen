@@ -37,6 +37,14 @@
 --   action runs after it, still inside the dispatch. The number of filler
 --   rows on the page when the X was typed is shown, so that a test can see
 --   the render was under way.
+--
+-- A third button checks the other half: a write the field skipped while
+-- its action waited is still made. The child presses Shift in the field,
+-- whose @keydown@ handler changes nothing, while the render of a state with
+-- the text @set@ walks the tree. The field leaves its value alone while
+-- that action waits, and no render follows the action, so the skipped
+-- write is made once the action has run: the field shows @set@. The same
+-- on both browser backends.
 module Example.Caret
   ( component
   , fillerRows
@@ -56,6 +64,7 @@ import Protolude hiding (State, waitCatch)
 $( browserJS
      ["test/jsbits/caret.js"]
      [ ("js_type", "halogen_caret_type", Safe, [t|IO Int|])
+     , ("js_press", "halogen_caret_press", Safe, [t|IO Int|])
      , ("js_release_then_type", "halogen_caret_release_then_type", Safe, [t|Callback -> IO (Promise JSVal)|])
      ]
  )
@@ -66,18 +75,27 @@ fillerRows = 3000
 
 data State = State
   { text :: Text
-  , typing :: Bool
-  -- ^ Whether the child that types into the field during a render is
-  -- rendered.
+  , gesture :: Maybe Gesture
+  -- ^ What the child rendered in the walk before the field does to it, if
+  -- the child is rendered.
   , filler :: Int
   , rows :: Text
   -- ^ The filler rows on the page when the X was typed while the long
   -- render was preempted, once known.
   }
 
+-- | What the child does to the field as it is created.
+data Gesture
+  = -- | Types the X.
+    TypeX
+  | -- | Presses Shift, which the component ignores.
+    PressShift
+
 data Action
   = Typed Text
+  | Pressed
   | TypeDuringRender
+  | PressDuringRender
   | TypeWhilePreempted
 
 type Slots = ("typist" .== H.Slot (Const Void) Void ())
@@ -85,7 +103,7 @@ type Slots = ("typist" .== H.Slot (Const Void) Void ())
 component :: forall q i o m. (MonadIO m) => H.Component q i o m
 component =
   H.component
-    (\_ -> pure State {text = "abcd", typing = False, filler = 0, rows = "pending"})
+    (\_ -> pure State {text = "abcd", gesture = Nothing, filler = 0, rows = "pending"})
     render
     [H.onAction handleAction]
   where
@@ -97,17 +115,20 @@ component =
       HH.div_
         [ HH.button [HP.class_ (HH.ClassName "caret-during-render"), HE.onClick (const TypeDuringRender)] [HH.text "type during a render"]
         , HH.button [HP.class_ (HH.ClassName "caret-while-preempted"), HE.onClick (const TypeWhilePreempted)] [HH.text "type while a long render is preempted"]
+        , HH.button [HP.class_ (HH.ClassName "caret-press-during-render"), HE.onClick (const PressDuringRender)] [HH.text "set a text while a key the component ignores waits"]
         , HH.p [HP.class_ (HH.ClassName "caret-rows")] [HH.text st.rows]
         , HH.ul [HP.class_ (HH.ClassName "caret-filler")] [HH.li_ [HH.text (show n)] | n <- [1 .. st.filler]]
-        , HH.div_ [HH.slot_ "typist" () typist () | st.typing]
-        , HH.input [HP.class_ (HH.ClassName "caret-field"), HP.value st.text, HE.onValueInput Typed]
+        , HH.div_ [HH.slot_ "typist" () typist g | Just g <- [st.gesture]]
+        , HH.input [HP.class_ (HH.ClassName "caret-field"), HP.value st.text, HE.onValueInput Typed, HE.onKeyDown (const Pressed)]
         , HH.p [HP.class_ (HH.ClassName "caret-text")] [HH.text st.text]
         ]
 
     handleAction :: Action -> H.HalogenM State Action Slots o m ()
     handleAction = \case
       Typed t -> modify $ \st -> st {text = t}
-      TypeDuringRender -> modify $ \st -> st {typing = True}
+      Pressed -> pass
+      TypeDuringRender -> modify $ \st -> st {gesture = Just TypeX}
+      PressDuringRender -> modify $ \st -> st {gesture = Just PressShift, text = "set"}
       TypeWhilePreempted -> do
         gate <- H.sync (liftIO newEmptyMVar)
         started <- H.sync (liftIO (newIORef False))
@@ -130,10 +151,14 @@ component =
         H.sync (liftIO (freeCallback release))
         modify $ \st -> st {rows = either (const "failed") (show . jsValInt) outcome}
 
--- | Types the X into the field as it is created, while its parent renders.
-typist :: forall q o m. (MonadIO m) => H.Component q () o m
+-- | Does its 'Gesture' to the field as it is created, while its parent
+-- renders.
+typist :: forall q o m. (MonadIO m) => H.Component q Gesture o m
 typist =
   H.component
-    (\() -> liftIO js_type)
+    ( \case
+        TypeX -> liftIO js_type
+        PressShift -> liftIO js_press
+    )
     (\_ -> HH.span_ [])
     []

@@ -32,13 +32,13 @@ it was, or was a key press the component ignores, or a memoized node
 skipped the field) is made then, so that a value the program set in
 between still reaches the field. Only `value` is held, on an input, a
 `<textarea>` or a `<select>`; `checked` and `selectedIndex` are written
-as before. An element that renders no `value` costs nothing more: its
-listeners hand on their actions as before. Components are written as
-before.
+as before. An element that renders no `value` holds nothing: its
+listeners hand on their actions as before, after reading one reference
+the element's machine makes. Components are written as before.
 
 `Halogen.Query.Input.Input` has a new constructor, `FieldAction`, with
 `FieldRelease`: an action of an element that renders `value`, carrying
-the calls the driver makes before and after it. "Halogen.VDom.Driver"
+the calls the driver makes before and after it. `Halogen.VDom.Driver`
 makes it, and the driver handles it; a renderer of one's own that never
 makes one, and code that only builds `Input`s, need not change. A match
 on `Input` without a wildcard now needs a case for it.
