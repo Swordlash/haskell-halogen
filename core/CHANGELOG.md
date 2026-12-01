@@ -8,8 +8,10 @@ the action first used the value, not while the event was dispatched:
 `Data.Foreign.readProp` left the read in a thunk. An action queued behind
 a render of an older state then carried the old text. `readProp` now
 reads the property when its result is evaluated, as it does on the
-JavaScript backend and natively, and those handlers evaluate the value
-before the listener returns.
+JavaScript backend and natively, so the handlers take the value while the
+listener runs. The value is still decoded only when the action uses it, so
+an action that ignores it (`onValueInput (const Changed)`) is raised as
+before when the element has no such property.
 
 New: `Halogen.IO.Driver.runUIListening`, and in `Halogen.VDom.Driver`
 `runUIListening` and `hydrateUIListening`: `runUI` and `hydrateUI` with a

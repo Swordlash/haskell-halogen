@@ -97,7 +97,9 @@ stringToForeign value = case toJSString (toS value) of
 -- left in a thunk would see the property as it is whenever something
 -- forced the value. A listener forces its handler's 'Maybe' while the
 -- event is dispatched, and the element's @value@ may have changed by the
--- time the action that carries it runs.
+-- time the action that carries it runs. What @f@ makes of the value is as
+-- lazy as @f@: a decoding it leaves for later works on the value already
+-- read, not on the element.
 readProp :: Text -> (Foreign tag -> Maybe a) -> Foreign tag' -> Maybe a
 readProp key f o =
   let !value = unsafeGetProp o (toJSString $ toS key)
