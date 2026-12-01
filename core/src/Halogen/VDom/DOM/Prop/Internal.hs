@@ -8,6 +8,7 @@
 module Halogen.VDom.DOM.Prop.Internal
   ( Prop (..)
   , ElemRef (..)
+  , Holding (..)
   , buildPropWith
   )
 where
@@ -18,7 +19,6 @@ import Data.Primitive.MutVar
 import HPrelude hiding (state)
 import Halogen.VDom.DOM.HandlerOptions
 import Halogen.VDom.DOM.Monad
-import Halogen.VDom.DOM.Prop.Raised (Raised (..), raising)
 import Halogen.VDom.Machine qualified as V
 import Halogen.VDom.Types
 import Halogen.VDom.Utils qualified as Util
@@ -50,12 +50,32 @@ type EventMap m a = Map Text (DomEventListener m, MutVar (PrimState m) (HandlerO
 data PropState m a = PropState
   { events :: MutVar (PrimState m) (EventMap m a)
   , props :: Map Text (Prop a)
-  , hold :: ValueHold
+  , hold :: IORef (Maybe ValueHold)
+  -- ^ The element's 'ValueHold' while it renders @value@ and the renderer
+  -- gave a 'Holding'; 'Nothing' otherwise. Made with the element's machine
+  -- and kept across patches, as the listeners are: a listener reads it
+  -- when its event is dispatched.
+  }
+
+-- | How the library's renderer ("Halogen.VDom.Driver") has an element
+-- hold its @value@ while an action of its listeners waits to start (see
+-- 'diffProp').
+data Holding m a = Holding
+  { run :: m () -> IO ()
+  -- ^ Runs the component monad from 'IO', at any time later: for a write
+  -- of @value@ a patch skipped, and for a listener's handler, which runs
+  -- in 'IO' so that the count is released whichever way it ends.
+  , wrap :: IO () -> IO () -> a -> Maybe a
+  -- ^ The message that carries a listener's message to the driver with
+  -- the two calls the driver makes: the first just before the action
+  -- starts, the second once its synchronous part has run
+  -- ('Halogen.Query.Input.FieldAction'). 'Nothing' for a message that is
+  -- not an action, which is handed on as it is and holds nothing.
   }
 
 -- | What keeps a patch from writing the element's @value@ while an action
--- of its own listeners waits to start (see 'diffProp'). Made with the
--- element's machine and kept across patches, as the listeners are.
+-- of its own listeners waits to start (see 'diffProp'). Made when the
+-- element first renders @value@, and dropped when it stops.
 data ValueHold = ValueHold
   { waiting :: IORef Int
   -- ^ How many actions the element's listeners raised that have not
@@ -63,8 +83,7 @@ data ValueHold = ValueHold
   , owed :: IORef (Maybe (IO ()))
   -- ^ The write of @value@ a patch skipped while some waited, if no patch
   -- has written or compared the value since: made once the last of them
-  -- has run, unless its own render made it. 'Nothing' also when the
-  -- renderer gave no way to run it outside a patch.
+  -- has run, unless its own render made it.
   }
 
 propToStrKey :: Prop i -> Text
@@ -77,32 +96,35 @@ propToStrKey = \case
 
 {-# INLINEABLE buildPropWith #-}
 #if !defined(HALOGEN_WASI) && (defined(javascript_HOST_ARCH) || defined(wasm32_HOST_ARCH))
-{-# SPECIALISE buildPropWith :: Maybe (BrowserDOM () -> IO ()) -> (a -> BrowserDOM ()) -> DOM.Element -> V.Machine BrowserDOM [Prop a] () #-}
+{-# SPECIALISE buildPropWith :: Maybe (Holding BrowserDOM a) -> (a -> BrowserDOM ()) -> DOM.Element -> V.Machine BrowserDOM [Prop a] () #-}
 #else
-{-# SPECIALISE buildPropWith :: Maybe (MemDOM () -> IO ()) -> (a -> MemDOM ()) -> DOM.Element -> V.Machine MemDOM [Prop a] () #-}
+{-# SPECIALISE buildPropWith :: Maybe (Holding MemDOM a) -> (a -> MemDOM ()) -> DOM.Element -> V.Machine MemDOM [Prop a] () #-}
 #endif
 
 -- | Apply a property list to an element, and keep applying it across
--- patches. The first argument runs the component monad from 'IO', at any
--- time later. With it, a patch leaves @value@ alone while an action of the
--- element's listeners waits to start, and a write it skipped is made once
--- the action has run, if no render made it (see 'diffProp'); the driver
--- runs that on the tree's loop ("Halogen.VDom.DOM.Prop.Raised"). Without
--- it ('Halogen.VDom.DOM.Prop.buildProp'), @value@ is written at every
--- patch that finds the element holding another, as it always was.
+-- patches. With a 'Holding', an element that renders @value@ leaves it
+-- alone at a patch while an action of the element's listeners waits to
+-- start, and a write it skipped is made once the action has run, if no
+-- render made it (see 'diffProp'); the driver makes the calls, on the
+-- tree's loop (@renderPass@ in "Halogen.IO.Driver.Mount"). Without one
+-- ('Halogen.VDom.DOM.Prop.buildProp'), @value@ is written at every patch
+-- that finds the element holding another, as it always was.
 buildPropWith
   :: forall m a
    . (MonadAttributes m, MonadIO m, DomElement m ~ DOM.Element)
-  => Maybe (m () -> IO ())
+  => Maybe (Holding m a)
   -> (a -> m ())
   -> DOM.Element
   -> V.Machine m [Prop a] ()
-buildPropWith runner emit el = renderProp
+buildPropWith holding emit el = renderProp
   where
+    runner :: Maybe (m () -> IO ())
+    runner = (.run) <$> holding
+
     renderProp :: V.Machine m [Prop a] ()
     renderProp ps1 = do
       events <- newMutVar mempty
-      hold <- liftIO (ValueHold <$> newIORef 0 <*> newIORef Nothing)
+      hold <- liftIO (newIORef Nothing)
       ps1' <- Util.strMapWithIxE ps1 propToStrKey (applyProp hold events)
       let state =
             PropState
@@ -140,33 +162,63 @@ buildPropWith runner emit el = renderProp
     -- A listener's message. The action it makes may only be queued, behind
     -- work that renders a state that has not seen the event, so the
     -- element's @value@ is left alone until the action starts (see
-    -- 'diffProp' and "Halogen.VDom.DOM.Prop.Raised"). Without a runner
-    -- nothing could make a skipped write later, so nothing is held: the
-    -- element's patches write @value@ as they always did. With one, the
-    -- handler runs through it, in 'IO', so that 'raising' can release the
-    -- count whichever way the handler ends.
-    raise :: ValueHold -> a -> m ()
-    raise hold msg = case runner of
+    -- 'diffProp'). The action goes to the driver as a 'FieldAction', with
+    -- the calls that end the wait and make a write skipped meanwhile
+    -- ('Holding''s @wrap@).
+    --
+    -- Only an element that renders @value@ has a 'ValueHold'. Any other
+    -- element's listener (a button's click, a @mousemove@) reads that it
+    -- has none and hands its message on as it is, as before: no count, no
+    -- cell, no mask. So does a listener when the renderer gave no
+    -- 'Holding' ('Halogen.VDom.DOM.Prop.buildProp'): nothing could make a
+    -- skipped write later, so nothing is held.
+    --
+    -- The handler runs in 'IO', with the count released if it throws: an
+    -- exception out of it means the driver may not have the message, and
+    -- then nobody would end the wait. The release runs once however many
+    -- times it is called, so the driver's call and this one cannot both
+    -- count.
+    raise :: IORef (Maybe ValueHold) -> a -> m ()
+    raise cell msg = case holding of
       Nothing -> emit msg
-      Just run ->
-        liftIO
-          $ raising
-            (atomicModifyIORef' hold.waiting (\n -> (n + 1, ())))
-            Raised
-              { started = atomicModifyIORef' hold.waiting (\n -> (n - 1, ()))
-              , putBack = do
+      Just h ->
+        liftIO (readIORef cell) >>= \case
+          Nothing -> emit msg
+          Just hold -> liftIO $ mask $ \restore -> do
+            released <- newIORef False
+            let started = do
+                  already <- atomicModifyIORef' released (True,)
+                  unless already $ atomicModifyIORef' hold.waiting (\n -> (n - 1, ()))
+                putBack = do
                   n <- readIORef hold.waiting
                   when (n == 0) $ join (fromMaybe pass <$> atomicModifyIORef' hold.owed (Nothing,))
-              }
-            (run (emit msg))
+            case h.wrap started putBack msg of
+              Nothing -> restore (h.run (emit msg))
+              Just carried -> do
+                atomicModifyIORef' hold.waiting (\n -> (n + 1, ()))
+                restore (h.run (emit carried)) `onException` started
 
-    applyProp :: ValueHold -> MutVar (PrimState m) (EventMap m a) -> Text -> Int -> Prop a -> m (Prop a)
+    -- The element's 'ValueHold', made when it first renders @value@, if
+    -- the renderer gave a 'Holding'.
+    valueHold :: IORef (Maybe ValueHold) -> m (Maybe ValueHold)
+    valueHold cell = case holding of
+      Nothing -> pure Nothing
+      Just _ ->
+        liftIO (readIORef cell) >>= \case
+          Just hold -> pure (Just hold)
+          Nothing -> liftIO $ do
+            hold <- ValueHold <$> newIORef 0 <*> newIORef Nothing
+            writeIORef cell (Just hold)
+            pure (Just hold)
+
+    applyProp :: IORef (Maybe ValueHold) -> MutVar (PrimState m) (EventMap m a) -> Text -> Int -> Prop a -> m (Prop a)
     applyProp hold events _ _ v =
       case v of
         Attribute ns attr val -> do
           setAttribute ns attr val el
           pure v
-        Property prop val -> do
+        Property prop@(PropName name) val -> do
+          when (name == "value") $ void (valueHold hold)
           setProperty prop val el
           pure v
         Handler evty@(DOM.EventType ty) options f -> do
@@ -208,7 +260,7 @@ buildPropWith runner emit el = renderProp
           pure v
 
     diffProp
-      :: ValueHold
+      :: IORef (Maybe ValueHold)
       -> MutVar (PrimState m) (EventMap m a)
       -> MutVar (PrimState m) (EventMap m a)
       -> Text
@@ -246,16 +298,19 @@ buildPropWith runner emit el = renderProp
         -- still put back then. A skipped write is owed: if no render makes it
         -- (the action renders nothing, or a memoized node above the element
         -- skips it), it is made once the action has run
-        -- ("Halogen.VDom.DOM.Prop.Raised"), so that a value the program set
-        -- in between still reaches the element.
+        -- (@renderPass@ in "Halogen.IO.Driver.Mount"), so that a value the
+        -- program set in between still reaches the element.
         (Property _ val1, Property prop2 val2)
           | prop2 == "value" -> do
               let write = do
                     isEqual <- propertyEquals "value" val2 el
                     unless isEqual $ setProperty prop2 val2 el
-              held <- liftIO ((> 0) <$> readIORef hold.waiting)
-              liftIO (writeIORef hold.owed (if held then ($ write) <$> runner else Nothing))
-              unless held write
+              valueHold hold >>= \case
+                Nothing -> write
+                Just h -> do
+                  held <- liftIO ((> 0) <$> readIORef h.waiting)
+                  liftIO (writeIORef h.owed (if held then ($ write) <$> runner else Nothing))
+                  unless held write
               pure v2
           | propScalar val1 == propScalar val2 ->
               pure v2
@@ -306,8 +361,13 @@ buildPropWith runner emit el = renderProp
         Attribute ns attr _ ->
           removeAttribute ns attr el
         Property prop@(PropName name) _ -> do
-          -- A @value@ no longer rendered is owed to nobody.
-          when (name == "value") $ liftIO (writeIORef hold.owed Nothing)
+          -- A @value@ no longer rendered is owed to nobody, and the
+          -- element's listeners hold nothing any more. An action still
+          -- waiting releases the hold it was counted in, which is no
+          -- longer the element's.
+          when (name == "value") $ liftIO $ do
+            readIORef hold >>= traverse_ (\h -> writeIORef h.owed Nothing)
+            writeIORef hold Nothing
           removeProperty prop el
         Handler evty@(DOM.EventType ty) _ _ -> do
           handler <- (M.! ty) <$> readMutVar prevEvents

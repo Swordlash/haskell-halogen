@@ -20,12 +20,16 @@ spec = xdescribe "a controlled text field" $ pure ()
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (finally)
+import Control.Exception (ErrorCall (..), SomeException, finally, throwIO, try)
 import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.IO.Unlift (MonadUnliftIO)
 import Control.Monad.State.Class (get, modify, put)
 import Data.Foldable (for_)
+import Data.Aeson qualified as Aeson
+import Data.Foldable (traverse_)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Control.Monad (when)
 import Data.Row (Empty)
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -34,8 +38,13 @@ import Halogen qualified as H
 import Halogen.HTML qualified as HH
 import Halogen.HTML.Events qualified as HE
 import Halogen.HTML.Properties qualified as HP
+import Halogen.IO.Driver (ChildSlots (..), RenderSpec (..))
+import Halogen.Query.Input (FieldRelease (..), Input (..))
 import Halogen.Test.Native qualified as T
-import Test.Hspec (Spec, describe, it, shouldReturn)
+import Halogen.VDom.DOM.Monad (MemDOM, runMemDOM)
+import Halogen.VDom.DOM.Monad.Native qualified as N
+import Halogen.VDom.Driver (renderSpec)
+import Test.Hspec (Spec, describe, expectationFailure, it, shouldReturn)
 
 -- | The field's text, and a count other actions change.
 data Form = Form {text :: Text, other :: Int}
@@ -208,5 +217,115 @@ spec = describe "a controlled text field" $ do
         typedAround view gates "b" "c"
         fieldValue view `shouldReturn` "ABC"
         T.textOf view ".text" `shouldReturn` "ABC"
+
+  describe "what a listener hands the driver" $ do
+    it "is an Action for an element that renders no value, and carries the field's calls for one that does" $ do
+      seen <- newIORef []
+      withRendered (\i -> modifyIORef' seen (<> [heard i])) listeners $ \container _ -> do
+        click container ".button"
+        typeIn container ".unheld" "u"
+        typeIn container ".field" "ab"
+      readIORef seen `shouldReturn` ["Action Clicked", "Action (Entered u)", "FieldAction (Entered ab)"]
+
+    it "leaves the field's value alone while the action waits, until the driver says it started" $ do
+      held <- newIORef []
+      withRendered (\i -> for_ (released i) (\r -> modifyIORef' held (<> [r]))) listeners $ \container rerender -> do
+        typeIn container ".field" "ab"
+        -- A render of a state that has not seen the edit leaves it.
+        rerender "a"
+        valueOf container `shouldReturn` "ab"
+        -- Once the action has started, a render writes the value.
+        readIORef held >>= traverse_ (.started)
+        rerender "a"
+        valueOf container `shouldReturn` "a"
+
+    it "releases the field when the driver's handler throws before it has the action" $ do
+      withRendered (\i -> for_ (released i) (\_ -> throwIO (ErrorCall "the handler failed"))) listeners $ \container rerender -> do
+        typed <- try (typeIn container ".field" "ab")
+        case typed of
+          Left (_ :: SomeException) -> pure ()
+          Right () -> expectationFailure "the handler's exception did not reach the dispatch"
+        rerender "a"
+        valueOf container `shouldReturn` "a"
+
+    it "counts an action released twice, by the driver and by the listener, once" $ do
+      held <- newIORef []
+      let handler i = for_ (released i) $ \r -> do
+            n <- length <$> readIORef held
+            modifyIORef' held (<> [r])
+            -- The first action: started by the driver, which then throws,
+            -- so the listener releases it again.
+            when (n == 0) $ r.started >> throwIO (ErrorCall "the action failed")
+      withRendered handler listeners $ \container rerender -> do
+        _ <- try @SomeException (typeIn container ".field" "ab")
+        -- The second action waits: the field is held by it alone.
+        typeIn container ".field" "abc"
+        rerender "a"
+        valueOf container `shouldReturn` "abc"
+
+-- | The actions of 'listeners'.
+data Listened = Clicked | Entered Text
+
+-- | What the driver hears, by constructor.
+heard :: Input Listened -> Text
+heard = \case
+  Action a -> "Action " <> shown a
+  FieldAction _ a -> "FieldAction " <> shown a
+  RefUpdate _ _ -> "RefUpdate"
+  where
+    shown = \case
+      Clicked -> "Clicked"
+      Entered t -> "(Entered " <> t <> ")"
+
+-- | The calls a field's action carries, if it is one.
+released :: Input Listened -> Maybe FieldRelease
+released = \case
+  FieldAction r _ -> Just r
+  _ -> Nothing
+
+-- | A button, a text field that renders no @value@, and a field that
+-- renders the text given.
+listeners :: Text -> H.ComponentHTML Listened Empty MemDOM
+listeners t =
+  HH.div_
+    [ HH.button [HP.class_ (HH.ClassName "button"), HE.onClick (const Clicked)] [HH.text "press"]
+    , HH.input [HP.class_ (HH.ClassName "unheld"), HE.onValueInput Entered]
+    , HH.input [HP.class_ (HH.ClassName "field"), HP.value t, HE.onValueInput Entered]
+    ]
+
+-- | Render HTML with the library's renderer ('renderSpec') into a new
+-- container, with the test's handler of what the listeners hand on in
+-- place of the driver's. The test gets the container and a function that
+-- renders the HTML again for another text.
+withRendered :: (Input Listened -> IO ()) -> (Text -> H.ComponentHTML Listened Empty MemDOM) -> (N.NativeNode -> (Text -> IO ()) -> IO a) -> IO a
+withRendered handler html test = do
+  container <- N.newContainer
+  let RenderSpec {render} = renderSpec (N.fromNative N.ambientDocument) (N.fromNative container)
+      slots = ChildSlots {renderSlot = \_ -> liftIO (fail "no slots"), keepSlot = \_ -> liftIO (fail "no slots")}
+      handle = liftIO . handler
+  first <- runMemDOM (render handle slots (html "a") Nothing)
+  current <- newIORef first
+  test container $ \t -> do
+    previous <- readIORef current
+    next <- runMemDOM (render handle slots (html t) (Just previous))
+    modifyIORef' current (const next)
+
+-- | Click the element the selector finds.
+click :: N.NativeNode -> Text -> IO ()
+click container selector = N.querySelector selector container >>= traverse_ (N.dispatch "click" (Aeson.object []))
+
+-- | Type a text into the field the selector finds.
+typeIn :: N.NativeNode -> Text -> Text -> IO ()
+typeIn container selector text = N.querySelector selector container >>= traverse_ (`T.typeIntoNode` text)
+
+-- | What the field that renders a value holds.
+valueOf :: N.NativeNode -> IO Text
+valueOf container =
+  N.querySelector ".field" container >>= \case
+    Nothing -> fail "no field"
+    Just f ->
+      T.property "value" f >>= \case
+        Just (N.ScalarText t) -> pure t
+        _ -> pure ""
 
 #endif

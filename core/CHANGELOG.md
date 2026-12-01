@@ -3,22 +3,45 @@
 ## Unreleased
 
 Fixed: a controlled text field (`HP.value s.text` with
-`HE.onValueInput Typed`) no longer loses what the reader types when the
-component renders between the key and the handling of its action. The
-listener runs as the event is dispatched, but the action may be queued
-behind other work of the component, and a render of that work is of a
-state that has not seen the key. That render wrote the old text back into
-the field, since `value` is compared with what the element holds, and the
-next keys were typed onto the old text. Now an element's `value` is not
-written while an action one of its own listeners raised waits to start;
-the action's own render, and every later one, writes it as before, so an
-edit the component turns down is still put back. A write skipped that
-way that no render has made by the time the action's synchronous part
-has run (the action left the state as it was, or was a key press the
-component ignores, or a memoized node skipped the field) is made then,
-so that a value the program set in between still reaches the field.
-This covers a `<textarea>` and a `<select>`'s `value` too. Components are
-written as before.
+`HE.onValueInput Typed`) is no longer written by a render of a state that
+has not seen the reader's key. The listener runs as the event is
+dispatched, but its action can be queued behind other work of the
+component, and that work's render wrote the old text back into the field
+(`value` is compared with what the element holds). What that did depends
+on the backend:
+
+- On WebAssembly a key that finds the loop busy with a preempted render
+  lets that render finish inside the key's dispatch, and the action runs
+  after it, still inside the dispatch. No other key can come in between,
+  so no key was lost, but the two writes of `value` put the caret at the
+  end: a reader typing in the middle of a text went on typing at the end.
+- On the JavaScript backend the listener does not wait: the browser can
+  draw and dispatch the next key before the action runs. Keys typed in
+  that window were typed onto the old text and lost, and the caret went
+  to the end as well.
+- An event the program itself dispatches during a render (from a child's
+  `initialState`, say) has its action queued on both backends, with the
+  same effect on the caret.
+
+Now an element's `value` is not written while an action one of its own
+listeners raised waits to start; the action's own render, and every
+later one, writes it as before, so an edit the component turns down is
+still put back. A write skipped that way that no render has made by the
+time the action's synchronous part has run (the action left the state as
+it was, or was a key press the component ignores, or a memoized node
+skipped the field) is made then, so that a value the program set in
+between still reaches the field. Only `value` is held, on an input, a
+`<textarea>` or a `<select>`; `checked` and `selectedIndex` are written
+as before. An element that renders no `value` costs nothing more: its
+listeners hand on their actions as before. Components are written as
+before.
+
+`Halogen.Query.Input.Input` has a new constructor, `FieldAction`, with
+`FieldRelease`: an action of an element that renders `value`, carrying
+the calls the driver makes before and after it. "Halogen.VDom.Driver"
+makes it, and the driver handles it; a renderer of one's own that never
+makes one, and code that only builds `Input`s, need not change. A match
+on `Input` without a wildcard now needs a case for it.
 
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when

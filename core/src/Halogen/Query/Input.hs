@@ -6,8 +6,21 @@ import Web.DOM.Element (Element)
 
 newtype RefLabel = RefLabel Text
 
+-- | What a component's rendered HTML hands the driver: an action, or what
+-- happened to a ref's element.
 data Input msg
   = Action msg
+  | -- | An action raised by a listener of an element that renders a
+    -- @value@ (a text field, a @textarea@, a @select@). The action may run
+    -- later than the listener, on the component's loop, after renders of
+    -- states that have not seen the event; until it starts, those renders
+    -- leave the element's @value@ alone, so that they do not take what the
+    -- reader typed off the field. The driver calls 'FieldRelease''s
+    -- @started@ just before the action runs, and its @putBack@ once the
+    -- action's synchronous part has run. "Halogen.VDom.Driver" makes these
+    -- from an 'Action'; a renderer of its own that never makes one need
+    -- not handle it.
+    FieldAction FieldRelease msg
   | -- | The element a @ref@ property is on was created or removed. A
     -- removal carries the element that goes, because it can come after the
     -- creation of the element that takes its place under the same label:
@@ -16,3 +29,15 @@ data Input msg
     -- still holds the element that goes.
     RefUpdate RefLabel (ElemRef Element)
   deriving (Functor)
+
+-- | The calls a 'FieldAction' carries to the driver.
+data FieldRelease = FieldRelease
+  { started :: IO ()
+  -- ^ Ends the element's wait for this action: its renders write its
+  -- @value@ again, unless another of its actions still waits. A second
+  -- call does nothing.
+  , putBack :: IO ()
+  -- ^ Writes the element's @value@ as the last render had it, if a render
+  -- skipped the write while the action waited, no render has made it
+  -- since, and none of the element's actions still waits.
+  }

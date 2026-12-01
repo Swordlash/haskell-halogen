@@ -23,7 +23,7 @@ import Halogen.Query.Input
 import Halogen.VDom qualified as V
 import Halogen.VDom.DOM.Monad qualified as DOM
 import Halogen.VDom.DOM.Prop
-import Halogen.VDom.DOM.Prop.Internal (buildPropWith)
+import Halogen.VDom.DOM.Prop.Internal (Holding (..), buildPropWith)
 import Halogen.VDom.Thunk (Thunk)
 import Halogen.VDom.Thunk qualified as Thunk
 import UnliftIO.Exception (tryAny)
@@ -125,7 +125,14 @@ mkSpec adoption runner handler renderChildRef collecting document =
     buildAttributes
       :: DOM.Element
       -> V.Machine m [Prop (Input action)] ()
-    buildAttributes = buildPropWith (Just runner) handler
+    buildAttributes = buildPropWith (Just Holding {run = runner, wrap = carry}) handler
+
+    -- An action of an element that renders @value@ goes to the driver with
+    -- the element's calls ('FieldAction'); a ref's update holds nothing.
+    carry :: IO () -> IO () -> Input action -> Maybe (Input action)
+    carry started putBack = \case
+      Action act -> Just (FieldAction FieldRelease {started, putBack} act)
+      _ -> Nothing
 
     render :: Spec m action slots -> V.Machine m (ComponentSlot slots m action) DOM.Node
     render spec = \case
@@ -433,7 +440,7 @@ renderSpecWith adoption document container =
           renderChildRef <- newIORef child
           collecting <- newIORef Nothing
           -- For a field's value a render skipped, written later by the
-          -- driver (see "Halogen.VDom.DOM.Prop.Raised").
+          -- driver (see 'FieldAction').
           u <- askUnliftIO
           let runner = unliftIO u
           let spec = mkSpec adoption runner handler renderChildRef collecting document
@@ -442,8 +449,7 @@ renderSpecWith adoption document container =
         hydrate candidate = do
           renderChildRef <- newIORef child
           collecting <- newIORef Nothing
-          -- For a field's value a render skipped, written later by the
-          -- driver (see "Halogen.VDom.DOM.Prop.Raised").
+          -- The same as for 'build'.
           u <- askUnliftIO
           let runner = unliftIO u
           let spec = mkSpec adoption runner handler renderChildRef collecting document

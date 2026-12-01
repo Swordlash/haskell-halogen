@@ -243,7 +243,6 @@ library
       Halogen.Trace.Internal
       Halogen.VDom.DOM.Monad.Mem.Internal
       Halogen.VDom.DOM.Prop.Internal
-      Halogen.VDom.DOM.Prop.Raised
     
     hs-source-dirs:   src
 

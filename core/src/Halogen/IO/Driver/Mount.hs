@@ -34,7 +34,6 @@ import Halogen.Query.Input qualified as Input
 import Halogen.Subscription qualified as HS
 import Halogen.Trace.Internal qualified as Trace
 import Halogen.VDom.DOM.Prop (ElemRef (..))
-import Halogen.VDom.DOM.Prop.Raised (Raised (..), takeRaised)
 import Type.Reflection (eqTypeRep, (:~~:) (..))
 import Unsafe.Coerce (unsafeCoerce)
 import Web.DOM.Element (Element)
@@ -416,25 +415,27 @@ renderPass tree spec var = do
           for_ held $ \current -> do
             same <- treeRunM tree (specSameElement spec current el)
             when same $ modifyIORef' var $ \d -> d {refs = M.delete p d.refs}
-        -- An action an element's listener raised: the element leaves its
-        -- @value@ alone until the action starts, which may be later, on
+        Input.Action act -> enterCallback tree.loop (runHandler var (launchAction var act))
+        -- An action of an element that renders @value@: the element leaves
+        -- its @value@ alone until the action starts, which may be later, on
         -- the loop, after renders of a state that has not seen the event
-        -- ("Halogen.VDom.DOM.Prop.Raised"). It is told just before the
-        -- action runs, so the action's own render writes the value. A
-        -- write a render skipped meanwhile, which no render has made since,
-        -- is made once the action's synchronous part has run. (A failure
-        -- of it goes to the console, as a failed action's does: it is not
-        -- the work's to fail, which would leave the component's queue of
-        -- handlers open.)
-        Input.Action act ->
-          takeRaised >>= \case
-            Nothing -> enterCallback tree.loop (runHandler var (launchAction var act))
-            Just raised -> enterCallback tree.loop $ runHandler var $ do
-              raised.started
-              launchAction var act
-              try raised.putBack >>= \case
-                Left (e :: SomeException) -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
-                Right () -> pass
+        -- ('Input.FieldAction'). It is told just before the action runs, so
+        -- the action's own render writes the value. A write a render
+        -- skipped meanwhile, which no render has made since, is made once
+        -- the action's synchronous part has run. (A failure of it goes to
+        -- the console, as a failed action's does: it is not the work's to
+        -- fail, which would leave the component's queue of handlers open.)
+        --
+        -- The work is queued on the loop, and kept in the component's
+        -- queue of handlers while a render transaction is under way; it
+        -- runs unless the tree is disposed of first, and then the element
+        -- goes with it, so no count is left that matters.
+        Input.FieldAction release act -> enterCallback tree.loop $ runHandler var $ do
+          release.started
+          launchAction var act
+          try release.putBack >>= \case
+            Left (e :: SomeException) -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
+            Right () -> pass
       childHandler :: act -> IO ()
       childHandler act = queueOrRun ds.pendingQueries (runHandler var (launchAction var act))
   (rendering, children, gone) <-

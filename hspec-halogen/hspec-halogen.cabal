@@ -95,6 +95,7 @@ test-suite hspec-halogen-test
     main-is:          Test.hs
     other-modules:    Example.Agreement
                       Example.Busy
+                      Example.Caret
                       Example.Clock
                       Example.Counter
                       Example.Delegated
@@ -116,6 +117,7 @@ test-suite hspec-halogen-test
                       Test.Agreement
                       Test.Async
                       Test.Busy
+                      Test.Caret
                       Test.Counter
                       Test.Delegated
                       Test.Digits
@@ -164,7 +166,7 @@ test-suite hspec-halogen-test
         haskell-halogen-router,
         hspec-halogen
 
-    -- The Busy example's click, the Islands example's wait, the
+    -- The Busy example's click, the Caret example's typing, the Islands example's wait, the
     -- Promised example's work, the Late example's dialog and history, the
     -- Waiting example's request, the frames the Late tests take away, the
     -- in-page tests' hiding of the runner, the settings tests' setting of
@@ -173,6 +175,7 @@ test-suite hspec-halogen-test
     -- declared with browserJS as a package's is.
     if arch(javascript)
         js-sources: test/jsbits/busy.js
+                    test/jsbits/caret.js
                     test/jsbits/delegated.js
                     test/jsbits/dispatch.js
                     test/jsbits/frames.js
