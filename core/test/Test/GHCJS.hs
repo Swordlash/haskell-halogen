@@ -1,11 +1,21 @@
+{-# LANGUAGE TemplateHaskell #-}
+
 module Test.GHCJS (spec) where
 
 import Prelude
 
 #if !defined(HALOGEN_WASI) && (defined(javascript_HOST_ARCH) || defined(wasm32_HOST_ARCH))
 
+import DOM.HTML.Indexed qualified as I
 import Data.Foreign
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
+import Data.Text (Text)
+import Halogen.HTML.Events qualified as HE
+import Halogen.JSBits (declarations)
+import Halogen.JSBits.Fields (inlineJS)
+import Halogen.HTML.Properties qualified as HP
+import Halogen.Query.Input qualified as Input
+import Halogen.VDom.DOM.Prop (Prop (..))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Monad.IO.Class (liftIO)
@@ -50,6 +60,61 @@ foreign import javascript unsafe "const t = new EventTarget(); t.addEventListene
 foreign import javascript unsafe "const t = new EventTarget(); let reached = false; t.addEventListener('click', $1); t.addEventListener('click', () => { reached = true; }); t.dispatchEvent(new Event('click')); return !reached;" js_stopped :: EventListener -> IO Bool
 #endif
 
+-- The fixtures of the tests of a value handler: a field and an event whose
+-- target is a field, each changed afterwards, and an event whose target has
+-- no value at all. One declaration serves both backends.
+$( declarations
+     [ inlineJS "js_field" "({ value: 'typed' })" [t|IO (Foreign ())|]
+     , inlineJS "js_change_field" "$1.value = 'later'" [t|Foreign () -> IO ()|]
+     , inlineJS "js_input_event" "({ currentTarget: { value: 'typed' } })" [t|IO Event|]
+     , inlineJS "js_change_target" "$1.currentTarget.value = 'later'" [t|Event -> IO ()|]
+     , inlineJS "js_event_without_value" "({ currentTarget: {} })" [t|IO Event|]
+     ]
+ )
+
+-- | The function 'HE.onValueInput' gives its listener: what an event makes.
+valueInput :: Event -> Maybe (Input.Input Text)
+valueInput = case (HE.onValueInput id :: HP.IProp I.HTMLinput Text) of
+  HP.IProp (Handler _ _ f) -> f
+  _ -> const Nothing
+
+-- | What 'HE.onValueInput' makes of an event when its action ignores the
+-- value.
+ignoringValueInput :: Event -> Maybe (Input.Input ())
+ignoringValueInput = case (HE.onValueInput (const ()) :: HP.IProp I.HTMLinput ()) of
+  HP.IProp (Handler _ _ f) -> f
+  _ -> const Nothing
+
+-- | What 'HE.onInputValueChange' makes of an event when its action ignores
+-- the value.
+ignoringInputValueChange :: Event -> Maybe (Input.Input ())
+ignoringInputValueChange = case (HE.onInputValueChange (const (Just ())) :: HP.IProp I.HTMLinput ()) of
+  HP.IProp (Handler _ _ f) -> f
+  _ -> const Nothing
+
+-- | Whether a handler made an action.
+madeAction :: Maybe (Input.Input a) -> Bool
+madeAction = \case
+  Just (Input.Action _) -> True
+  _ -> False
+
+-- | Whether a value handler raises its action for a target with no such
+-- property. On wasm 'readProp' does not tell an absent property from a
+-- present one, and hands @undefined@ on; the JavaScript backend reads it as
+-- 'Nothing', and no action is made.
+raisesForAbsentProperty :: Bool
+#if defined(wasm32_HOST_ARCH)
+raisesForAbsentProperty = True
+#else
+raisesForAbsentProperty = False
+#endif
+
+-- | The text an input carries, if it is an action.
+typedText :: Input.Input Text -> Maybe Text
+typedText = \case
+  Input.Action t -> Just t
+  _ -> Nothing
+
 js_fixture_child :: Foreign DOMFixture -> Node
 js_fixture_child = Node . js_fixture_child_foreign
 
@@ -90,6 +155,29 @@ spec = describe "GHCJS FFI" $ do
     assertEqual "foreignToInt" 42 (foreignToInt js_int)
   it "reads object properties" $
     assertEqual "readProp" (Just 42) (readProp "answer" (Just . foreignToInt) js_object)
+  -- A listener forces its handler's Maybe while the event is dispatched;
+  -- the action that carries the value may run later, when the field holds
+  -- something else.
+  it "reads a property when its Maybe is evaluated, not when the value is used" $ do
+    field <- js_field
+    let value = readProp "value" (Just . foreignToString) field
+    assertWith "readProp found the property" (isJust value)
+    js_change_field field
+    assertEqual "readProp" (Just "typed") value
+  it "reads the field's value in onValueInput while the event is dispatched" $ do
+    event <- js_input_event
+    let made = valueInput event
+    assertWith "onValueInput made an action" (isJust made)
+    js_change_target event
+    assertEqual "the action's text" (Just "typed") (made >>= typedText)
+  -- The handlers read the property while the event is dispatched, but do
+  -- not decode it: on wasm @undefined@ decoded as a string throws a
+  -- TypeError, which would end the program for an action that never looks
+  -- at the value.
+  it "raises a value handler's action that ignores the value when the property is absent" $ do
+    event <- js_event_without_value
+    assertEqual "onValueInput made an action" raisesForAbsentProperty (madeAction (ignoringValueInput event))
+    assertEqual "onInputValueChange made an action" raisesForAbsentProperty (madeAction (ignoringInputValueChange event))
   it "recognizes null" $
     assertWith "nullableToMaybe should recognize null" (isNothing $ nullableToMaybe js_nullish)
   it "does not append a child already in the final position"

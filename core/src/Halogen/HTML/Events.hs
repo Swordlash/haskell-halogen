@@ -352,6 +352,13 @@ touchHandler = coerce
 
 -- | Attaches event handler to event `key` with getting `prop` field as an
 -- | argument of `handler`.
+--
+-- The property is read while the event is dispatched: the listener forces
+-- the 'Maybe', and 'readProp' reads the property to make it. The action
+-- that carries the value may run later, and by then the element can hold
+-- another value (a render of an older state, or a later key). The value is
+-- decoded only when the action uses it, from what was read, so an action
+-- that ignores it decodes nothing.
 addForeignPropHandler :: forall value tag r i. EventType -> Text -> (Foreign tag -> Maybe value) -> (value -> i) -> IProp r i
 addForeignPropHandler key prop_ reader_ f =
   handler' key $ EE.currentTarget >=> go
