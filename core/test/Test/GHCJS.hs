@@ -4,8 +4,14 @@ import Prelude
 
 #if !defined(HALOGEN_WASI) && (defined(javascript_HOST_ARCH) || defined(wasm32_HOST_ARCH))
 
+import DOM.HTML.Indexed qualified as I
 import Data.Foreign
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
+import Data.Text (Text)
+import Halogen.HTML.Events qualified as HE
+import Halogen.HTML.Properties qualified as HP
+import Halogen.Query.Input qualified as Input
+import Halogen.VDom.DOM.Prop (Prop (..))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Monad.IO.Class (liftIO)
@@ -34,6 +40,10 @@ foreign import javascript unsafe "((x) => x.sibling)" js_fixture_sibling_foreign
 foreign import javascript unsafe "((x) => x.parent)" js_fixture_parent_foreign :: Foreign DOMFixture -> Foreign ParentNode
 foreign import javascript unsafe "((cb) => { const t = new EventTarget(); t.addEventListener('submit', cb); return !t.dispatchEvent(new Event('submit', {cancelable:true})); })" js_cancelled :: EventListener -> IO Bool
 foreign import javascript unsafe "((cb) => { const t = new EventTarget(); let reached = false; t.addEventListener('click', cb); t.addEventListener('click', () => { reached = true; }); t.dispatchEvent(new Event('click')); return !reached; })" js_stopped :: EventListener -> IO Bool
+foreign import javascript unsafe "(() => ({ value: 'typed' }))" js_field :: IO (Foreign ())
+foreign import javascript unsafe "((o) => { o.value = 'later'; })" js_change_field :: Foreign () -> IO ()
+foreign import javascript unsafe "(() => ({ currentTarget: { value: 'typed' } }))" js_input_event :: IO Event
+foreign import javascript unsafe "((e) => { e.currentTarget.value = 'later'; })" js_change_target :: Event -> IO ()
 #else
 foreign import javascript unsafe "({target: {name: 'child'}, currentTarget: {name: 'parent'}})" js_bubbling_event :: Event
 foreign import javascript unsafe "true" js_true :: Foreign Bool
@@ -48,7 +58,23 @@ foreign import javascript unsafe "$1.sibling" js_fixture_sibling_foreign :: Fore
 foreign import javascript unsafe "$1.parent" js_fixture_parent_foreign :: Foreign DOMFixture -> Foreign ParentNode
 foreign import javascript unsafe "const t = new EventTarget(); t.addEventListener('submit', $1); return !t.dispatchEvent(new Event('submit', {cancelable:true}));" js_cancelled :: EventListener -> IO Bool
 foreign import javascript unsafe "const t = new EventTarget(); let reached = false; t.addEventListener('click', $1); t.addEventListener('click', () => { reached = true; }); t.dispatchEvent(new Event('click')); return !reached;" js_stopped :: EventListener -> IO Bool
+foreign import javascript unsafe "({ value: 'typed' })" js_field :: IO (Foreign ())
+foreign import javascript unsafe "$1.value = 'later';" js_change_field :: Foreign () -> IO ()
+foreign import javascript unsafe "({ currentTarget: { value: 'typed' } })" js_input_event :: IO Event
+foreign import javascript unsafe "$1.currentTarget.value = 'later';" js_change_target :: Event -> IO ()
 #endif
+
+-- | The function 'HE.onValueInput' gives its listener: what an event makes.
+valueInput :: Event -> Maybe (Input.Input Text)
+valueInput = case (HE.onValueInput id :: HP.IProp I.HTMLinput Text) of
+  HP.IProp (Handler _ _ f) -> f
+  _ -> const Nothing
+
+-- | The text an input carries, if it is an action.
+typedText :: Input.Input Text -> Maybe Text
+typedText = \case
+  Input.Action t -> Just t
+  _ -> Nothing
 
 js_fixture_child :: Foreign DOMFixture -> Node
 js_fixture_child = Node . js_fixture_child_foreign
@@ -90,6 +116,21 @@ spec = describe "GHCJS FFI" $ do
     assertEqual "foreignToInt" 42 (foreignToInt js_int)
   it "reads object properties" $
     assertEqual "readProp" (Just 42) (readProp "answer" (Just . foreignToInt) js_object)
+  -- A listener forces its handler's Maybe while the event is dispatched;
+  -- the action that carries the value may run later, when the field holds
+  -- something else.
+  it "reads a property when its Maybe is evaluated, not when the value is used" $ do
+    field <- js_field
+    let value = readProp "value" (Just . foreignToString) field
+    assertWith "readProp found the property" (isJust value)
+    js_change_field field
+    assertEqual "readProp" (Just "typed") value
+  it "reads the field's value in onValueInput while the event is dispatched" $ do
+    event <- js_input_event
+    let made = valueInput event
+    assertWith "onValueInput made an action" (isJust made)
+    js_change_target event
+    assertEqual "the action's text" (Just "typed") (made >>= typedText)
   it "recognizes null" $
     assertWith "nullableToMaybe should recognize null" (isNothing $ nullableToMaybe js_nullish)
   it "does not append a child already in the final position"

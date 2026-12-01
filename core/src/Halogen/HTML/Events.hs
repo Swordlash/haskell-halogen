@@ -352,11 +352,18 @@ touchHandler = coerce
 
 -- | Attaches event handler to event `key` with getting `prop` field as an
 -- | argument of `handler`.
+--
+-- The property is read, and its value evaluated, while the event is
+-- dispatched (the listener forces the 'Maybe'): the action that carries it
+-- may run later, and by then the element can hold another value (a render
+-- of an older state, or a later key).
 addForeignPropHandler :: forall value tag r i. EventType -> Text -> (Foreign tag -> Maybe value) -> (value -> i) -> IProp r i
 addForeignPropHandler key prop_ reader_ f =
   handler' key $ EE.currentTarget >=> go
   where
-    go a = f <$> readProp prop_ reader_ (coerce a)
+    go a = case readProp prop_ reader_ (coerce a) of
+      Just !got -> Just (f got)
+      Nothing -> Nothing
 
 -- | Attaches an event handler which will produce an input when the value of an
 -- | input field changes.
@@ -367,7 +374,8 @@ onValueChange = addForeignPropHandler ET.change "value" (Just . foreignToString)
 onInputValueChange :: forall r i. (HasType "value" Text r, HasType "onInput" Event r) => (Text -> Maybe i) -> IProp r i
 onInputValueChange f = handler' ET.input $ \ev -> do
   trg <- coerce <$> currentTarget ev
-  readProp "value" (f . foreignToString) trg
+  -- Evaluated while the event is dispatched, as 'addForeignPropHandler''s.
+  readProp "value" (\v -> let !text = foreignToString v in f text) trg
 
 -- | Attaches an event handler which will produce an input when the seleced index of a
 -- | `select` element changes.
