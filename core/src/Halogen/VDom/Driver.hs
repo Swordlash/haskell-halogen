@@ -23,7 +23,7 @@ import Halogen.Query.Input
 import Halogen.VDom qualified as V
 import Halogen.VDom.DOM.Monad qualified as DOM
 import Halogen.VDom.DOM.Prop
-import Halogen.VDom.DOM.Prop qualified as VP
+import Halogen.VDom.DOM.Prop.Internal (buildPropWith)
 import Halogen.VDom.Thunk (Thunk)
 import Halogen.VDom.Thunk qualified as Thunk
 import UnliftIO.Exception (tryAny)
@@ -113,18 +113,19 @@ mkSpec
   :: forall m action slots
    . (DOM.MonadBrowserDOM m, MonadUnliftIO m)
   => Adoption
+  -> (m () -> IO ())
   -> (Input action -> m ())
   -> IORef (ChildRenderer m action slots)
   -> Collecting m slots action
   -> DOM.Document
   -> V.VDomSpec m [Prop (Input action)] (ComponentSlot slots m action)
-mkSpec adoption handler renderChildRef collecting document =
+mkSpec adoption runner handler renderChildRef collecting document =
   V.VDomSpec {buildWidget = render, hydrateWidget, buildAttributes, document}
   where
     buildAttributes
       :: DOM.Element
       -> V.Machine m [Prop (Input action)] ()
-    buildAttributes = VP.buildProp handler
+    buildAttributes = buildPropWith (Just runner) handler
 
     render :: Spec m action slots -> V.Machine m (ComponentSlot slots m action) DOM.Node
     render spec = \case
@@ -431,13 +432,21 @@ renderSpecWith adoption document container =
         build = do
           renderChildRef <- newIORef child
           collecting <- newIORef Nothing
-          let spec = mkSpec adoption handler renderChildRef collecting document
+          -- For a field's value a render skipped, written later by the
+          -- driver (see "Halogen.VDom.DOM.Prop.Raised").
+          u <- askUnliftIO
+          let runner = unliftIO u
+          let spec = mkSpec adoption runner handler renderChildRef collecting document
           machine <- V.buildVDom spec vdom
           pure (machine, renderChildRef)
         hydrate candidate = do
           renderChildRef <- newIORef child
           collecting <- newIORef Nothing
-          let spec = mkSpec adoption handler renderChildRef collecting document
+          -- For a field's value a render skipped, written later by the
+          -- driver (see "Halogen.VDom.DOM.Prop.Raised").
+          u <- askUnliftIO
+          let runner = unliftIO u
+          let spec = mkSpec adoption runner handler renderChildRef collecting document
           machine <- V.hydrateVDom spec candidate vdom
           pure (machine, renderChildRef)
 

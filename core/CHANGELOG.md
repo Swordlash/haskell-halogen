@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+Fixed: a controlled text field (`HP.value s.text` with
+`HE.onValueInput Typed`) no longer loses what the reader types when the
+component renders between the key and the handling of its action. The
+listener runs as the event is dispatched, but the action may be queued
+behind other work of the component, and a render of that work is of a
+state that has not seen the key. That render wrote the old text back into
+the field, since `value` is compared with what the element holds, and the
+next keys were typed onto the old text. Now an element's `value` is not
+written while an action one of its own listeners raised waits to start;
+the action's own render, and every later one, writes it as before, so an
+edit the component turns down is still put back. A write skipped that
+way that no render has made by the time the action's synchronous part
+has run (the action left the state as it was, or was a key press the
+component ignores, or a memoized node skipped the field) is made then,
+so that a value the program set in between still reaches the field.
+This covers a `<textarea>` and a `<select>`'s `value` too. Components are
+written as before.
+
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when
 the action first used the value, not while the event was dispatched:

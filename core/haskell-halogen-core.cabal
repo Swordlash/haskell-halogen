@@ -242,6 +242,8 @@ library
       Halogen.IO.Driver.Mount
       Halogen.Trace.Internal
       Halogen.VDom.DOM.Monad.Mem.Internal
+      Halogen.VDom.DOM.Prop.Internal
+      Halogen.VDom.DOM.Prop.Raised
     
     hs-source-dirs:   src
 
@@ -342,6 +344,7 @@ test-suite Halogen-core-test
                     Test.Sync
                     Test.ThunkSlots
                     Test.Trace
+                    Test.TypedValue
                     Test.Utils
                     Test.WebFields
                     Test.WindowEvents
