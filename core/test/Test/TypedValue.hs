@@ -5,6 +5,20 @@
 -- runs as the event is dispatched, and the action it raises runs later, on
 -- the component's loop, when the loop is busy. A render of another
 -- action's state in between must leave the reader's edit in the field.
+--
+-- These tests are native only. They render into the in-memory DOM
+-- ("Halogen.Test.Native"), which is built only natively, and the suite runs
+-- under Node on the browser backends, where there is no DOM. They also hold
+-- the loop with an 'H.sync' that blocks while the test types, so that a key
+-- comes after the render of an older state and before its action; a page's
+-- program does not do that. In a browser, hspec-halogen's Caret tests make
+-- the render of an older state the two ways a page can: a render that
+-- types into the field itself (both backends), and a key while a long
+-- render is preempted (WebAssembly only). A second key between that render
+-- and the action, as 'typedAround' types, cannot happen on WebAssembly,
+-- where the key's dispatch waits for both; on the JavaScript backend it
+-- needs the loop's thread preempted across the page's tasks, which a test
+-- cannot arrange.
 module Test.TypedValue (spec) where
 
 import Prelude
