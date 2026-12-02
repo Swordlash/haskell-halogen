@@ -153,7 +153,7 @@ import Halogen qualified as H
 import Halogen.Activity (Activity (..), awake, quiet)
 import Halogen.Activity.Control
 import Halogen.HTML qualified as HH
-import Halogen.VDom.DOM.Monad (MemDOM, MonadBrowserDOM, removeChild)
+import Halogen.VDom.DOM.Monad (MemDOM, MirroredProps (..), MonadBrowserDOM, modifyProps, removeChild)
 import Halogen.VDom.DOM.Monad.Native qualified as N
 import Halogen.VDom.Driver (runUI)
 import Halogen.VDom.Types (ElemName (..), Namespace (..))
@@ -666,7 +666,7 @@ radioGroup target = do
 -- property, or, if nothing set it, its @checked@ attribute.
 checked :: N.NativeNode -> IO Bool
 checked node =
-  M.lookup "checked" <$> readIORef node.props >>= \case
+  M.lookup "checked" . (.values) <$> readIORef node.props >>= \case
     Just v -> pure (truthy v)
     Nothing -> isJust <$> N.attribute "checked" node
   where
@@ -680,12 +680,12 @@ setChecked :: N.NativeNode -> Bool -> IO ()
 setChecked node b = setProperty node "checked" (N.ScalarBool b)
 
 setProperty :: N.NativeNode -> Text -> N.PropScalar -> IO ()
-setProperty node name v = atomicModifyIORef' node.props (\ps -> (M.insert name v ps, ()))
+setProperty node name v = modifyProps node.props (M.insert name v)
 
 -- | A property of an element, as the component or the harness set it:
 -- @value@ after 'typeInto', for instance. 'Nothing' if nothing set it.
 property :: Text -> N.NativeNode -> IO (Maybe N.PropScalar)
-property name node = M.lookup name <$> readIORef node.props
+property name node = M.lookup name . (.values) <$> readIORef node.props
 
 ----------------------------------------------------------------------
 -- Reading

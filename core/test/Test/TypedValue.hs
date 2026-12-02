@@ -45,7 +45,7 @@ import Control.Monad.UUID (MonadUUID)
 import Data.Foldable (for_)
 import Data.Aeson qualified as Aeson
 import Data.Foldable (traverse_)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Control.Monad (when)
 import Data.Map.Strict qualified as M
 import Data.Row (Empty, type (.==))
@@ -55,11 +55,12 @@ import Data.Void (Void, absurd)
 import Halogen qualified as H
 import Halogen.HTML qualified as HH
 import Halogen.HTML.Events qualified as HE
+import DOM.HTML.Indexed qualified as I
 import Halogen.HTML.Properties qualified as HP
 import Halogen.IO.Driver (ChildSlots (..), RenderSpec (..))
 import Halogen.Query.Input (FieldRelease (..), Input (..))
 import Halogen.Test.Native qualified as T
-import Halogen.VDom.DOM.Monad (MemDOM, MonadAttributes (..), PropValue (..), runMemDOM, setMirroredValue)
+import Halogen.VDom.DOM.Monad (MemDOM, MirroredProps (..), MonadAttributes (..), PropValue (..), countMirrored, noProps, runMemDOM, setMirroredValue)
 import Web.DOM.Internal.Types (Element)
 import Halogen.VDom.DOM.Monad.Native qualified as N
 import Halogen.VDom.Driver (renderSpec)
@@ -309,7 +310,28 @@ spec = describe "a controlled text field" $ do
       -- While the key the component ignores waits, a render drops the
       -- field's value and another renders it again, with a new text.
       raced view gates (T.press view ".field" "Shift") (pure ())
+      -- The field kept its text while the value was dropped.
+      readIORef seen `shouldReturn` ["ab"]
       fieldValue view `shouldReturn` "set"
+
+  it "keeps what the reader typed in a field whose value is dropped while the key's action waits" $ do
+    gates <- newGates
+    seen <- newIORef []
+    T.withView id (probe gates seen ReAdds) () $ \view -> do
+      typeAtEnd view "a"
+      typeAtEnd view "b"
+      raced view gates (typeAtEnd view "X") (pure ())
+      -- The reset the dropped value owed was replaced by the value
+      -- rendered again, and that by the X's own render.
+      readIORef seen `shouldReturn` ["abX"]
+      fieldValue view `shouldReturn` "abX"
+
+  it "writes the value of an input that is a button while a click's action is queued" $ do
+    gates <- newGates
+    seen <- newIORef []
+    T.withView id (probe gates seen EditKeeps) () $ \view -> do
+      raced view gates (T.click view ".push-input") (pure ())
+      readIORef seen `shouldReturn` ["new"]
 
   it "makes no write to the field of a component taken out of the page while the field's action waited" $ do
     gates <- newGates
@@ -322,7 +344,29 @@ spec = describe "a controlled text field" $ do
       -- The node is out of the page, holding what the reader typed, and
       -- its action, abandoned, is counted out of it.
       T.property "value" field `shouldReturn` Just (T.ScalarText "abX")
-      readIORef field.heldActions `shouldReturn` 0
+      (.held) <$> readIORef field.props `shouldReturn` 0
+
+  it "runs or hands on every field action of a render's queue when the thread draining it is killed" $ do
+    target <- newIORef Nothing
+    entered <- newEmptyMVar
+    never <- newEmptyMVar
+    T.withView id (drained target entered never) () $ \view -> do
+      field <- T.element view ".field"
+      writeIORef target (Just field)
+      -- The thread that shows the typist runs the render, and then the two
+      -- edits it typed; the first waits on the loop until the thread is
+      -- killed.
+      runner <- forkIO (T.click view ".show")
+      T.within (pure "the test waited for the K's action") (takeMVar entered)
+      killThread runner
+      T.settle view
+      -- The second edit ran on the loop's next thread, and the field
+      -- holds nothing any more.
+      (.held) <$> readIORef field.props `shouldReturn` 0
+      T.click view ".reset"
+      T.settle view
+      fieldValue view `shouldReturn` "set"
+    putMVar never ()
 
   describe "what a listener hands the driver" $ do
     it "is an Action for an element that renders no value, and carries the field's calls for one that does" $ do
@@ -371,14 +415,14 @@ spec = describe "a controlled text field" $ do
         valueOf container `shouldReturn` "c"
 
     it "says in the in-memory step whether the count held the value, it was written, or the element held it" $ do
-      holds <- newIORef 0
-      props <- newIORef (M.singleton "value" (N.ScalarText "a"))
-      setMirroredValue holds props (N.ScalarText "a") `shouldReturn` Just False
-      setMirroredValue holds props (N.ScalarText "b") `shouldReturn` Just True
-      M.lookup "value" <$> readIORef props `shouldReturn` Just (N.ScalarText "b")
-      modifyIORef' holds (+ 1)
-      setMirroredValue holds props (N.ScalarText "c") `shouldReturn` Nothing
-      M.lookup "value" <$> readIORef props `shouldReturn` Just (N.ScalarText "b")
+      props <- newIORef noProps {values = M.singleton "value" (N.ScalarText "a")}
+      let value = M.lookup "value" . (.values) <$> readIORef props
+      setMirroredValue props (N.ScalarText "a") `shouldReturn` Just False
+      setMirroredValue props (N.ScalarText "b") `shouldReturn` Just True
+      value `shouldReturn` Just (N.ScalarText "b")
+      countMirrored props 1
+      setMirroredValue props (N.ScalarText "c") `shouldReturn` Nothing
+      value `shouldReturn` Just (N.ScalarText "b")
 
     it "counts an action released twice, by the driver and by the listener, once" $ do
       held <- newIORef []
@@ -405,9 +449,10 @@ data Probe = Probe
   , label :: Text
   , fieldRef :: H.RefLabel
   , buttonRef :: H.RefLabel
+  , inputButtonRef :: H.RefLabel
   }
 
-data ProbeAction = Edited Text | Ignored | Pushed | Hold
+data ProbeAction = Edited Text | Ignored | Pushed | PushedInput | Hold
 
 -- | What 'probe' does with an edit of its field.
 data Editing
@@ -421,8 +466,9 @@ data Editing
   | -- | Keeps it, but an edit with a K fills the first variable and waits
     -- on the second, on the loop.
     EditBlocks (MVar ()) (MVar ())
-  | -- | Keeps it; and 'Hold' renders the field without its @value@, then
-    -- with the text @set@, in place of setting the label.
+  | -- | Keeps it; and 'Hold' renders the field without its @value@, notes
+    -- what the field holds then, and renders it with the text @set@, in
+    -- place of setting the label.
     ReAdds
 
 -- | A field, and a button whose @value@ is the state's label. 'Hold' (the
@@ -435,7 +481,8 @@ probe gates seen editing =
     ( \() -> do
         fieldRef <- H.newRefLabel "field"
         buttonRef <- H.newRefLabel "button"
-        pure Probe {typed = "", shown = True, controlled = True, label = "old", fieldRef, buttonRef}
+        inputButtonRef <- H.newRefLabel "input-button"
+        pure Probe {typed = "", shown = True, controlled = True, label = "old", fieldRef, buttonRef, inputButtonRef}
     )
     render
     [H.onAction act]
@@ -448,6 +495,7 @@ probe gates seen editing =
           ]
         <> [ HH.span [HP.class_ (HH.ClassName "text")] [HH.text s.typed]
            , HH.button [HP.class_ (HH.ClassName "push"), HP.ref s.buttonRef, HP.value s.label, HE.onClick (const Pushed)] [HH.text "push"]
+           , HH.input [HP.class_ (HH.ClassName "push-input"), HP.type_ I.InputButton, HP.ref s.inputButtonRef, HP.value s.label, HE.onClick (const PushedInput)]
            , HH.button [HP.class_ (HH.ClassName "bump"), HE.onClick (const Hold)] [HH.text "bump"]
            ]
     note :: H.RefLabel -> H.HalogenM Probe ProbeAction Empty Void m ()
@@ -474,11 +522,13 @@ probe gates seen editing =
         ReAdds -> modify (\s -> s {typed = t})
       Ignored -> pure ()
       Pushed -> gets (.buttonRef) >>= note
+      PushedInput -> gets (.inputButtonRef) >>= note
       Hold -> do
         H.sync (liftIO (putMVar gates.holding () >> takeMVar gates.goOn))
         case editing of
           ReAdds -> do
             modify (\s -> s {controlled = False})
+            gets (.fieldRef) >>= note
             modify (\s -> s {controlled = True, typed = "set"})
           _ -> modify (\s -> s {label = "new"})
         H.sync (liftIO (putMVar gates.rendered () >> takeMVar gates.finish))
@@ -528,6 +578,51 @@ outer gates =
       modify (\s -> s {toInner = "new"})
       modify (\s -> s {showInner = False})
       H.sync (liftIO (putMVar gates.rendered () >> takeMVar gates.finish))
+
+-- | The state of 'drained': the field's text, and whether 'typist' is
+-- shown.
+data Drained = Drained {drainedText :: Text, typing :: Bool}
+
+data DrainedAction = DrainedEdited Text | ShowTypist | Reset
+
+-- | A field, and a button that shows 'typist', which types twice into the
+-- field while it is made: during this component's render, so that both
+-- actions wait in its queue of handlers until the render is over. An edit
+-- with a K fills the first variable and waits on the second, on the loop;
+-- @.reset@ sets the text to @set@.
+drained :: forall m. (MonadUnliftIO m) => IORef (Maybe N.NativeNode) -> MVar () -> MVar () -> H.Component H.VoidF () Void m
+drained target entered never =
+  H.component
+    (\() -> pure Drained {drainedText = "", typing = False})
+    render
+    [H.onAction act]
+  where
+    render :: Drained -> H.ComponentHTML DrainedAction ("typist" .== H.Slot H.VoidF Void ()) m
+    render s =
+      HH.div_
+        $ [ HH.input [HP.class_ (HH.ClassName "field"), HP.value s.drainedText, HE.onValueInput DrainedEdited]
+          , HH.button [HP.class_ (HH.ClassName "show"), HE.onClick (const ShowTypist)] [HH.text "show"]
+          , HH.button [HP.class_ (HH.ClassName "reset"), HE.onClick (const Reset)] [HH.text "reset"]
+          ]
+        <> [HH.slot "typist" () (typist target) () absurd | s.typing]
+    act = \case
+      DrainedEdited t
+        | Text.any (== 'K') t -> H.sync (liftIO (putMVar entered () >> takeMVar never))
+        | otherwise -> modify (\s -> s {drainedText = t})
+      ShowTypist -> modify (\s -> s {typing = True})
+      Reset -> modify (\s -> s {drainedText = "set"})
+
+-- | A component that, as it is made, types @K@ and then @b@ into the
+-- field the variable holds.
+typist :: forall m. (MonadUnliftIO m) => IORef (Maybe N.NativeNode) -> H.Component H.VoidF () Void m
+typist target =
+  H.component
+    ( \() -> liftIO $ do
+        readIORef target >>= traverse_ (\field -> T.typeIntoNode field "K" >> T.typeIntoNode field "b")
+        pure ()
+    )
+    (\() -> HH.text "")
+    []
 
 -- | The actions of 'listeners'.
 data Listened = Clicked | Entered Text

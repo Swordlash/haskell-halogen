@@ -169,16 +169,15 @@ data NativeNode = NativeNode
   , kind :: NodeKind
   , content :: IORef Text
   , attrs :: IORef (Map (Maybe Text, Text) Text)
-  , props :: IORef (Map Text PropScalar)
+  , props :: IORef MirroredProps
+  -- ^ The node's properties, with its count of held actions, in one
+  -- reference ('MirroredProps').
   , kids :: IORef [NativeNode]
   , parentRef :: IORef (Maybe NativeNode)
   , listeners :: IORef [Listener]
   , performed :: IORef [Performed]
   -- ^ What the program did to the node through the @Web.*@ types, last
   -- first ('performedOn' gives them in order).
-  , heldActions :: IORef Int
-  -- ^ The element's count of held actions ('countHeldActions'): while it
-  -- is above zero, a render leaves the element's @value@ alone.
   }
 
 -- | What a program did to a node through the @Web.*@ types (the fields
@@ -306,12 +305,11 @@ newNode k = do
   NativeNode i k
     <$> newIORef ""
     <*> newIORef mempty
-    <*> newIORef mempty
+    <*> newIORef noProps
     <*> newIORef []
     <*> newIORef Nothing
     <*> newIORef []
     <*> newIORef []
-    <*> newIORef 0
 
 -- | The value every handle of a node holds: the node, answering for itself
 -- when the program uses a member of it through the @Web.*@ types
@@ -392,14 +390,14 @@ carryOut node name arguments = case (node.kind, name, arguments) of
     -- is what the element has.
     forgetReflecting wanted =
       for_ (M.lookup wanted reflectingProperties) $ \(prop, _) ->
-        modifyIORef' node.props (M.delete prop)
+        modifyProps node.props (M.delete prop)
 
 -- | An assignment to a property, carried out.
 assign :: NativeNode -> Text -> JSVal -> IO ()
 assign node name value = case node.kind of
   TextNode | name `elem` ["textContent", "data", "nodeValue"] -> writeIORef node.content (jsValText value)
   ElementNode {} | name == "textContent" -> replaceText node (jsValText value)
-  _ -> for_ (scalarOf value) $ \scalar -> modifyIORef' node.props (M.insert name scalar)
+  _ -> for_ (scalarOf value) $ \scalar -> modifyProps node.props (M.insert name scalar)
   where
     scalarOf (JSVal held) =
       (ScalarText <$> fromDynamic held)
@@ -444,7 +442,7 @@ readMember node name = case (node.kind, name) of
   (DocumentNode, "body") -> Just . maybe jsNull handleOf <$> documentChild "body" node
   (DocumentNode, "head") -> Just . maybe jsNull handleOf <$> documentChild "head" node
   (DocumentNode, "nodeName") -> pure (Just (textValue "#document"))
-  (DocumentNode, _) -> fmap scalarValue . M.lookup name <$> readIORef node.props
+  (DocumentNode, _) -> fmap scalarValue . M.lookup name . (.values) <$> readIORef node.props
   (TextNode, _)
     | name `elem` ["textContent", "data", "nodeValue", "wholeText"] -> Just . textValue <$> readIORef node.content
     | name == "nodeName" -> pure (Just (textValue "#text"))
@@ -460,7 +458,7 @@ readMember node name = case (node.kind, name) of
 -- set, or else the one that reflects an attribute, from the attribute.
 property :: Text -> NativeNode -> IO (Maybe JSVal)
 property name node = do
-  props <- readIORef node.props
+  props <- (.values) <$> readIORef node.props
   case M.lookup name props of
     Just v -> pure (Just (scalarValue v))
     Nothing -> case M.lookup name reflections of
@@ -591,7 +589,7 @@ attributeList :: NativeNode -> IO [((Maybe Text, Text), Text)]
 attributeList node = M.toAscList <$> readIORef node.attrs
 
 propertyList :: NativeNode -> IO [(Text, Text)]
-propertyList node = map (second scalarText) . M.toAscList <$> readIORef node.props
+propertyList node = map (second scalarText) . M.toAscList . (.values) <$> readIORef node.props
 
 listenerTypes :: NativeNode -> IO [Text]
 listenerTypes node = sort . map (.eventType) <$> readIORef node.listeners
@@ -729,7 +727,7 @@ contextWithin outer node = case node.kind of
         element = if isNothing namespace then Just name else Nothing
     choice <- case element of
       Just "select" ->
-        M.lookup "value" <$> readIORef node.props >>= \case
+        M.lookup "value" . (.values) <$> readIORef node.props >>= \case
           Just v -> Just . (scalarAttribute v,) <$> newIORef False
           Nothing -> pure Nothing
       Just "optgroup" -> pure outer.choice
@@ -769,7 +767,7 @@ renderIn context node = case node.kind of
     when (html && name == "plaintext")
       $ throwString "renderToText: HTML cannot end a <plaintext>, so it cannot be written: everything after it would be its text"
     attributes <- readIORef node.attrs
-    properties <- readIORef node.props
+    properties <- (.values) <$> readIORef node.props
     picked <- case (context.choice, html && name == "option") of
       (Just (wanted, taken), True) -> do
         mine <- (== wanted) <$> optionValue node attributes properties
@@ -1159,7 +1157,7 @@ attribute name node = case node.kind of
   ElementNode {} -> do
     let wanted = attributeName node name
     reflected <- case M.lookup wanted reflectingProperties of
-      Just (prop, how) -> fmap (reflectedValue how) . M.lookup prop <$> readIORef node.props
+      Just (prop, how) -> fmap (reflectedValue how) . M.lookup prop . (.values) <$> readIORef node.props
       Nothing -> pure Nothing
     case reflected of
       Just fromProperty -> pure fromProperty
@@ -1727,20 +1725,19 @@ instance MonadAttributes MemDOM where
       <$> readIORef (toNative el).attrs
   setProperty (PropName name) val el =
     liftIO
-      $ modifyIORef' (toNative el).props
+      $ modifyProps (toNative el).props
       $ M.insert name (propScalar val)
   propertyEquals (PropName name) val el =
     liftIO
       $ (== Just (propScalar val))
       . M.lookup name
+      . (.values)
       <$> readIORef (toNative el).props
   removeProperty (PropName name) el =
     liftIO
-      $ modifyIORef' (toNative el).props
+      $ modifyProps (toNative el).props
       $ M.delete name
   countHeldActions n el =
-    liftIO $ atomicModifyIORef'_ (toNative el).heldActions (+ n)
+    liftIO $ countMirrored (toNative el).props n
   setValueUnlessHeld val el =
-    liftIO $ do
-      let node = toNative el
-      isJust <$> setMirroredValue node.heldActions node.props (propScalar val)
+    liftIO $ isJust <$> setMirroredValue (toNative el).props (propScalar val)

@@ -24,12 +24,18 @@
 -- | the field's        | 'ValueHold', as long as  | one up at @started@, one down when a running    |
 -- | running actions    | the element              | action is done                                  |
 -- +--------------------+--------------------------+-------------------------------------------------+
--- | the owed write     | 'ValueHold', as long as  | set by a patch the count held; cleared by a     |
--- |                    | the element              | patch that writes or finds the value; made by   |
--- |                    |                          | the outermost @putBack@; dropped when @value@   |
--- |                    |                          | is no longer rendered and when the element's    |
+-- | the owed write     | 'ValueHold', as long as  | set by a patch the count held, a @value@        |
+-- |                    | the element              | dropped (the empty text) included; replaced by  |
+-- |                    |                          | the next one held; cleared by a patch that      |
+-- |                    |                          | writes or finds the value; made by the          |
+-- |                    |                          | outermost @putBack@; dropped when the element's |
 -- |                    |                          | machine halts                                   |
 -- +--------------------+--------------------------+-------------------------------------------------+
+--
+-- Every field action the driver takes out of a component's queue of
+-- handlers is run or abandoned: if the thread draining the queue is
+-- killed, what it had not run yet goes back to the loop, for the thread
+-- the loop goes to next (@renderComponent@ in "Halogen.IO.Driver.Mount").
 --
 -- The driver (@renderPass@ in "Halogen.IO.Driver.Mount") calls @started@
 -- and installs what ends the action under one mask, so the kill of the
@@ -51,6 +57,7 @@ where
 import Control.Monad.Primitive (PrimMonad, PrimState)
 import Data.Map.Strict qualified as M
 import Data.Primitive.MutVar
+import Data.Text qualified as T
 import HPrelude hiding (state)
 import Halogen.VDom.DOM.HandlerOptions
 import Halogen.VDom.DOM.Monad
@@ -188,7 +195,7 @@ buildPropWith holding emit el = renderProp
     renderProp ps1 = do
       events <- newMutVar mempty
       hold <- liftIO (newIORef NoHold)
-      ps1' <- Util.strMapWithIxE ps1 propToStrKey (applyProp hold events)
+      ps1' <- Util.strMapWithIxE ps1 propToStrKey (applyProp hold ps1 events)
       let state =
             PropState
               { events
@@ -201,9 +208,9 @@ buildPropWith holding emit el = renderProp
     patchProp state ps2 = do
       events <- newMutVar mempty
       let PropState {events = prevEvents, props = ps1, hold} = state
-          onThese = diffProp hold prevEvents events
+          onThese = diffProp hold ps2 prevEvents events
           onThis = removeProp hold prevEvents
-          onThat = applyProp hold events
+          onThat = applyProp hold ps2 events
       props <- Util.diffWithKeyAndIxE ps1 ps2 propToStrKey onThese onThis onThat
       let nextState =
             PropState
@@ -291,20 +298,27 @@ buildPropWith holding emit el = renderProp
       readIORef hold.owed >>= traverse_ (\write -> write >>= \written -> when written (writeIORef hold.owed Nothing))
 
     -- The element's 'ValueHold', made when it first renders @value@, if
-    -- the renderer gave a 'Holding' and the element is a form field: an
-    -- @input@, a @textarea@ or a @select@, the elements whose @value@ the
-    -- reader edits. Another element's @value@ (a @button@'s) is written at
-    -- every patch as before, so that an action reads what the last render
-    -- set. The element's name is read once.
-    valueHold :: IORef HoldCell -> m (Maybe ValueHold)
-    valueHold cell = case holding of
+    -- the renderer gave a 'Holding' and the element is a field whose
+    -- @value@ the reader edits or picks, so that a key typed or a choice
+    -- made can be written over: a @textarea@, a @select@, and an @input@
+    -- of any type but those whose @value@ is a label, a constant or
+    -- nothing the reader sets (@button@, @submit@, @reset@, @image@,
+    -- @checkbox@, @radio@, @hidden@, @file@). Another element's @value@
+    -- (a @button@'s, an @\<input type=button>@'s) is written at every
+    -- patch as before, so that an action reads what the last render set.
+    --
+    -- The element's name and its @type@, as the properties rendered with
+    -- the @value@ give it, are read once, when the hold would be made: a
+    -- later change of @type@ is not followed.
+    valueHold :: IORef HoldCell -> [Prop a] -> m (Maybe ValueHold)
+    valueHold cell ps = case holding of
       Nothing -> pure Nothing
       Just _ ->
         liftIO (readIORef cell) >>= \case
           Held hold -> pure (Just hold)
           NotAField -> pure Nothing
           NoHold ->
-            formField >>= \case
+            formField ps >>= \case
               False -> Nothing <$ liftIO (writeIORef cell NotAField)
               True -> liftIO $ do
                 hold <- ValueHold <$> newIORef Nothing <*> newIORef 0
@@ -315,33 +329,51 @@ buildPropWith holding emit el = renderProp
     -- alone while an action of the field is held, and keep a write so
     -- skipped as owed. Any other element's @value@ is written by @plain@,
     -- as it always was.
-    writeValue :: IORef HoldCell -> PropValue x -> m () -> m ()
-    writeValue cell val plain = case holding of
+    writeValue :: IORef HoldCell -> [Prop a] -> PropValue x -> m () -> m ()
+    writeValue cell ps val plain = case holding of
       Nothing -> plain
       Just h ->
-        valueHold cell >>= \case
+        valueHold cell ps >>= \case
           Nothing -> plain
-          Just vh -> do
-            written <- setValueUnlessHeld val el
-            liftIO (writeIORef vh.owed (if written then Nothing else Just (runIn h (setValueUnlessHeld val el))))
+          Just vh -> owe h vh (setValueUnlessHeld val el)
 
-    formField :: m Bool
-    formField =
+    -- Make a write of a field's @value@ through the backend's step, and
+    -- keep it as owed if the count held it: it replaces whatever was owed.
+    owe :: Holding m a -> ValueHold -> m Bool -> m ()
+    owe h vh step = do
+      written <- step
+      liftIO (writeIORef vh.owed (if written then Nothing else Just (runIn h step)))
+
+    formField :: [Prop a] -> m Bool
+    formField ps =
       (elementToNode el >>= nodeKind) <&> \case
-        ElementKind ns (ElemName name) -> html ns && name `elem` ["input", "textarea", "select"]
+        ElementKind ns (ElemName name)
+          | html ns -> case T.toLower name of
+              "textarea" -> True
+              "select" -> True
+              "input" -> inputType `notElem` ["button", "submit", "reset", "image", "checkbox", "radio", "hidden", "file"]
+              _ -> False
         _ -> False
       where
         html = maybe True (== Namespace "http://www.w3.org/1999/xhtml")
+        -- The last @type@ the list renders, as a property or an
+        -- attribute; an input without one is a text field.
+        inputType = T.toLower (fromMaybe "text" (lastOf (mapMaybe declaredType ps)))
+        declaredType = \case
+          Property (PropName "type") v | ScalarText t <- propScalar v -> Just t
+          Attribute Nothing (AttrName "type") t -> Just t
+          _ -> Nothing
+        lastOf = foldl' (\_ x -> Just x) Nothing
 
-    applyProp :: IORef HoldCell -> MutVar (PrimState m) (EventMap m a) -> Text -> Int -> Prop a -> m (Prop a)
-    applyProp hold events _ _ v =
+    applyProp :: IORef HoldCell -> [Prop a] -> MutVar (PrimState m) (EventMap m a) -> Text -> Int -> Prop a -> m (Prop a)
+    applyProp hold ps events _ _ v =
       case v of
         Attribute ns attr val -> do
           setAttribute ns attr val el
           pure v
         Property prop@(PropName name) val -> do
           if name == "value"
-            then writeValue hold val (setProperty prop val el)
+            then writeValue hold ps val (setProperty prop val el)
             else setProperty prop val el
           pure v
         Handler evty@(DOM.EventType ty) options f -> do
@@ -384,6 +416,7 @@ buildPropWith holding emit el = renderProp
 
     diffProp
       :: IORef HoldCell
+      -> [Prop a]
       -> MutVar (PrimState m) (EventMap m a)
       -> MutVar (PrimState m) (EventMap m a)
       -> Text
@@ -391,7 +424,7 @@ buildPropWith holding emit el = renderProp
       -> Prop a
       -> Prop a
       -> m (Prop a)
-    diffProp hold prevEvents events _ _ v1 v2 = do
+    diffProp hold ps prevEvents events _ _ v1 v2 = do
       case (v1, v2) of
         (Attribute _ _ val1, Attribute ns2 attr2 val2) ->
           if val1 == val2
@@ -429,7 +462,7 @@ buildPropWith holding emit el = renderProp
         -- and a write would be counted, and still written over.
         (Property _ val1, Property prop2 val2)
           | prop2 == "value" -> do
-              writeValue hold val2 $ do
+              writeValue hold ps val2 $ do
                 isEqual <- propertyEquals "value" val2 el
                 unless isEqual $ setProperty prop2 val2 el
               pure v2
@@ -482,12 +515,18 @@ buildPropWith holding emit el = renderProp
         Attribute ns attr _ ->
           removeAttribute ns attr el
         Property prop@(PropName name) _ -> do
-          -- A @value@ no longer rendered is owed to nobody. The rest of the
-          -- hold stays with the element: an action still waiting is
-          -- counted out when it starts, and a @value@ rendered again
-          -- before that is held, and owed, in the same 'ValueHold'.
-          when (name == "value") $ liftIO (dropOwed hold)
-          removeProperty prop el
+          -- A form field's @value@ no longer rendered is reset like any
+          -- other write of it: at once when nothing is held, and otherwise
+          -- owed, so that the field keeps what the reader typed until the
+          -- held actions have run. A @value@ rendered again before then
+          -- replaces the owed reset. The reset is the empty text, written
+          -- through the backend's step, which is what removing @value@
+          -- leaves in a browser's field. The rest of the hold stays with
+          -- the element.
+          held <- if name == "value" then liftIO (readIORef hold) else pure NoHold
+          case (holding, held) of
+            (Just h, Held vh) -> owe h vh (setValueUnlessHeld (TxtProp "") el)
+            _ -> removeProperty prop el
         Handler evty@(DOM.EventType ty) _ _ -> do
           handler <- (M.! ty) <$> readMutVar prevEvents
           elementToEventTarget el >>= removeEventListener evty (fst handler)

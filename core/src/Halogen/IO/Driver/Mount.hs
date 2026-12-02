@@ -373,12 +373,33 @@ renderComponent tree spec var = do
                   pass'
                   end <- getMonotonicTime
                   Trace.emit ds.tag (Trace.Rendered ((end - start) * 1000))
-            handlers = do
+            -- The actions raised during the transaction, run in order once
+            -- it is over, and those they raise in turn. The queue is taken
+            -- whole, so if the thread draining it is killed in one of them
+            -- (it runs the loop, and the kill goes on to the loop), the rest
+            -- would be lost: a field's action among them would never count
+            -- its field's hold out, and the field would never be written
+            -- again. So the drain hands what it has not run yet, and what
+            -- was queued meanwhile, to the loop, for the thread the loop
+            -- goes to next, and closes the queue. Under one mask, as the
+            -- loop's other hand-overs are.
+            handlers = mask $ \restore -> drain restore
+            drain restore = do
               pending <- readIORef ds.pendingHandlers
-              writeIORef ds.pendingHandlers (Just [])
               case pending of
-                Just hs@(_ : _) -> sequence_ (reverse hs) >> handlers
+                Just hs@(_ : _) -> do
+                  writeIORef ds.pendingHandlers (Just [])
+                  runEach restore (reverse hs)
+                  drain restore
                 _ -> writeIORef ds.pendingHandlers Nothing
+            runEach restore = \case
+              [] -> pass
+              h : rest -> do
+                restore h `onException` handOn rest
+                runEach restore rest
+            handOn rest = do
+              later <- atomicModifyIORef' ds.pendingHandlers (Nothing,)
+              for_ (rest <> maybe [] reverse later) $ \h -> post tree.loop (runHandler var h)
         writeIORef ds.inPass True
         (passes >> writeIORef ds.inPass False)
           `onException` (writeIORef ds.inPass False >> when outermost handlers)

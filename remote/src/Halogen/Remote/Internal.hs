@@ -108,11 +108,15 @@ import Halogen.Remote.Protocol (EventMessage (..), Hello (..), HistoryMove (..),
 import Halogen.VDom.DOM.HandlerOptions (HandlerOptions)
 import Halogen.VDom.DOM.Monad
   ( DomNodeKind (..)
+  , MirroredProps (..)
   , MonadAttributes (..)
   , MonadBrowserDOM (..)
   , MonadDOM (..)
   , PropScalar (..)
   , StorageKind (..)
+  , countMirrored
+  , modifyProps
+  , noProps
   , propScalar
   , setMirroredValue
   )
@@ -194,11 +198,10 @@ data RemoteNode = RemoteNode
   , kids :: IORef [RemoteNode]
   , parent :: IORef (Maybe RemoteNode)
   , attrs :: IORef (Map (Maybe Text, Text) Text)
-  , props :: IORef (Map Text PropScalar)
+  , props :: IORef MirroredProps
+  -- ^ The node's properties, with its count of held actions, in one
+  -- reference ('MirroredProps').
   , listening :: IORef [(Text, ListenerId)]
-  , heldActions :: IORef Int
-  -- ^ The element's count of held actions ('countHeldActions'): while it
-  -- is above zero, a render leaves the element's @value@ alone.
   , valueSent :: IORef Bool
   -- ^ Whether the program has sent the element a @value@ since it last
   -- removed it. Until it has, the mirror's @value@ is only what the page
@@ -307,9 +310,8 @@ blank sink ident kind =
     <*> newIORef []
     <*> newIORef Nothing
     <*> newIORef Map.empty
-    <*> newIORef Map.empty
+    <*> newIORef noProps
     <*> newIORef []
-    <*> newIORef 0
     <*> newIORef False
   where
     handle = withNativeObject (operations sink ident kind handle) (toJSInt ident)
@@ -837,21 +839,21 @@ instance MonadAttributes RemoteDOM where
 
   setProperty (PropName name) value el = withNode (elementValue el) $ \node -> do
     let scalar = propScalar value
-    atomicModifyIORef' node.props (\m -> (Map.insert name scalar m, ()))
+    liftIO $ modifyProps node.props (Map.insert name scalar)
     record (SetProperty node.ident name scalar)
 
   propertyEquals (PropName name) value el =
     nodeOf (elementValue el) >>= \case
       Nothing -> pure False
-      Just node -> (== Just (propScalar value)) . Map.lookup name <$> readIORef node.props
+      Just node -> (== Just (propScalar value)) . Map.lookup name . (.values) <$> readIORef node.props
 
   removeProperty (PropName name) el = withNode (elementValue el) $ \node -> do
-    atomicModifyIORef' node.props (\m -> (Map.delete name m, ()))
+    liftIO $ modifyProps node.props (Map.delete name)
     when (name == "value") $ writeIORef node.valueSent False
     record (RemoveProperty node.ident name)
 
   countHeldActions n el = withNode (elementValue el) $ \node ->
-    atomicModifyIORef' node.heldActions (\c -> (c + n, ()))
+    liftIO $ countMirrored node.props n
 
   -- The mirror takes a reader's edit from the event that reports it, on
   -- the thread that then runs the listener ('deliver'), so the mirror's
@@ -868,7 +870,7 @@ instance MonadAttributes RemoteDOM where
       Nothing -> pure True
       Just node -> do
         let scalar = propScalar value
-        liftIO (setMirroredValue node.heldActions node.props scalar) >>= \case
+        liftIO (setMirroredValue node.props scalar) >>= \case
           Nothing -> pure False
           Just written -> do
             sent <- atomicModifyIORef' node.valueSent (True,)
@@ -954,7 +956,7 @@ query selector = below
       case Map.lookup (Nothing, attribute) attributes of
         Just v -> pure (Just v)
         Nothing ->
-          Map.lookup property <$> readIORef node.props <&> \case
+          Map.lookup property . (.values) <$> readIORef node.props <&> \case
             Just (ScalarText t) -> Just t
             _ -> Nothing
 
@@ -984,7 +986,7 @@ reported event node = case event of
     | Just (Aeson.Object target) <- KeyMap.lookup "currentTarget" fields ->
         for_ [("value", text), ("checked", boolean), ("selectedIndex", int)] $ \(name, read') ->
           for_ (KeyMap.lookup (Key.fromText name) target >>= read') $ \v ->
-            atomicModifyIORef' node.props (\m -> (Map.insert name v m, ()))
+            modifyProps node.props (Map.insert name v)
   _ -> pass
   where
     text = \case

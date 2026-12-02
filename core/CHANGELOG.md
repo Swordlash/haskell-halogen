@@ -34,12 +34,17 @@ between still reaches the field. An action that dispatches an event on
 its own field (from an `H.sync`) runs that event's action inside it; the
 write is made only once the outer action has run, so it cannot put the
 old text back before the outer action stores the edit. A field that goes,
-or whose component has closed, owes no write. A `value` dropped and
-rendered again while an action waits is held, and written once that
-action has run, as if it had stayed. Only `value` is held, and only on an `input`, a
-`<textarea>` or a `<select>`: any other element's `value` (a `<button>`'s)
-is written at every render as before, and `checked` and `selectedIndex`
-are too. An element that is not such a field, or a field that has never
+or whose component has closed, owes no write. A `value` dropped while
+an action waits is a reset like any other write: the field keeps what the
+reader typed until the action has run, and a `value` rendered again
+before then replaces the reset. Only `value` is held, and only on a field
+whose value the reader types or picks: a `<textarea>`, a `<select>`, and
+an `input` of any type but `button`, `submit`, `reset`, `image`,
+`checkbox`, `radio`, `hidden` and `file`. The input's `type` is read
+when the field first renders `value`; a later change of it is not
+followed. Any other element's `value` (a `<button>`'s, an
+`<input type=button>`'s) is written at every render as before, and
+`checked` and `selectedIndex` are too. An element that is not such a field, or a field that has never
 rendered `value`, holds nothing: its listeners hand on their actions as
 before, after reading one reference the element's machine makes. A field
 that has rendered `value` holds its actions for as long as it is there,
@@ -59,9 +64,11 @@ is kept by the backend, which checks it and writes `value` in one step,
 so that no key typed between a check and a write is written over. It
 answers `False` only when the count held the value. In a
 browser the count is kept in JavaScript and the step is one call. The
-in-memory DOM keeps it on the node (`NativeNode` has a new field,
-`heldActions`), and `setMirroredValue` is its step, for a backend that
-mirrors a page in memory. Both methods have lifted defaults, so an
+in-memory DOM keeps it with the node's properties, in one reference, so
+that the check and the write are one `atomicModifyIORef'`: `NativeNode`'s
+`props` is now an `IORef MirroredProps` (the properties as `values`, and
+the count as `held`), and `setMirroredValue` is its step, for a backend
+that mirrors a page in memory; change the properties with `modifyProps`. Both methods have lifted defaults, so an
 instance for a transformer needs nothing new; a backend of its own needs
 both.
 

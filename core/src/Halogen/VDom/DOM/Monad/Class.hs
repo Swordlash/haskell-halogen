@@ -17,6 +17,10 @@ module Halogen.VDom.DOM.Monad.Class
   , MonadDOM (..)
   , DomNodeKind (..)
   , MonadAttributes (..)
+  , MirroredProps (..)
+  , noProps
+  , modifyProps
+  , countMirrored
   , setMirroredValue
   , MonadBrowserDOM (..)
   , StorageKind (..)
@@ -314,40 +318,47 @@ class (MonadDOM m) => MonadAttributes m where
   default setValueUnlessHeld :: (LiftsAttributes t n m) => PropValue a -> DomElement m -> m Bool
   setValueUnlessHeld value el = lift (setValueUnlessHeld value el)
 
--- | 'setValueUnlessHeld' for a backend that keeps an element's properties
--- in memory (the in-memory DOM, haskell-halogen-remote's mirror), given
--- the element's count of held actions and its properties. 'Nothing' when
--- the count held the value, @'Just' True@ when it was written, and @'Just'
--- False@ when the element held it already.
+-- | An element's properties as a backend keeps them in memory (the
+-- in-memory DOM, haskell-halogen-remote's mirror), with the element's
+-- count of held actions ('countHeldActions'). The two are one value, kept
+-- in one reference, so that the check of the count and a write of
+-- @value@ are one 'atomicModifyIORef'': a listener that counts its action
+-- does so before the check or after the write. Every change of either
+-- goes through 'atomicModifyIORef'' for the same reason: a plain
+-- 'modifyIORef'' could lose a count made meanwhile.
+data MirroredProps = MirroredProps
+  { values :: Map Text PropScalar
+  , held :: Int
+  }
+
+-- | No properties, and nothing held.
+noProps :: MirroredProps
+noProps = MirroredProps {values = M.empty, held = 0}
+
+-- | Change the properties, atomically, keeping the count.
+modifyProps :: IORef MirroredProps -> (Map Text PropScalar -> Map Text PropScalar) -> IO ()
+modifyProps ref f = atomicModifyIORef' ref (\p -> (p {values = f p.values}, ()))
+
+-- | Add to the count of held actions, atomically.
+countMirrored :: IORef MirroredProps -> Int -> IO ()
+countMirrored ref n = atomicModifyIORef' ref (\p -> (p {held = p.held + n}, ()))
+
+-- | 'setValueUnlessHeld' for a backend that keeps an element in memory:
+-- one 'atomicModifyIORef''. 'Nothing' when the count held the value,
+-- @'Just' True@ when it was written, and @'Just' False@ when the element
+-- held it already.
 --
--- In memory, a reader's edit is made by another thread, which writes the
--- properties and then runs the listener that counts. So the value is read
--- first, then the count, and the write is made only if the value is still
--- the one first read. A value that changed in between is not a hold, and
--- no held action's end would make the write: the step is tried again on
--- the new value, a few times, and then the value is written. An edit
--- that lands during the step is held if its listener has counted its
--- action by the next try, and written over otherwise.
-setMirroredValue :: IORef Int -> IORef (Map Text PropScalar) -> PropScalar -> IO (Maybe Bool)
-setMirroredValue holds props new = attempt (3 :: Int)
+-- A reader's edit there is made by another thread, which writes the
+-- properties and then runs the listener that counts. An edit made before
+-- this step whose listener has not counted yet is written over: the step
+-- cannot tell it from a value the program wrote.
+setMirroredValue :: IORef MirroredProps -> PropScalar -> IO (Maybe Bool)
+setMirroredValue ref new = atomicModifyIORef' ref write
   where
-    attempt tries = do
-      before <- M.lookup "value" <$> readIORef props
-      held <- (> 0) <$> readIORef holds
-      if held
-        then pure Nothing
-        else
-          atomicModifyIORef' props (write tries before) >>= \case
-            Nothing -> attempt (tries - 1)
-            Just answer -> pure answer
-    -- 'Nothing' when the value changed since it was read and tries are
-    -- left.
-    write tries before m
-      | now /= before && tries > 0 = (m, Nothing)
-      | now == Just new = (m, Just (Just False))
-      | otherwise = (M.insert "value" new m, Just (Just True))
-      where
-        now = M.lookup "value" m
+    write p
+      | p.held > 0 = (p, Nothing)
+      | M.lookup "value" p.values == Just new = (p, Just False)
+      | otherwise = (p {values = M.insert "value" new p.values}, Just True)
 
 -- | 'LiftsDOM', for a backend that also has attributes.
 type LiftsAttributes t n m = (LiftsDOM t n m, MonadAttributes n)

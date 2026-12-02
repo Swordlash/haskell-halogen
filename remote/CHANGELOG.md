@@ -3,7 +3,8 @@
 ## Unreleased
 
 `RemoteDOM` keeps each mirrored element's count of held actions (core's
-new `countHeldActions` and `setValueUnlessHeld`): a render leaves a form
+new `countHeldActions` and `setValueUnlessHeld`), with the element's
+properties in one reference (core's `MirroredProps`): a render leaves a form
 field's `value` alone while an action of its listeners waits to start,
 as in the browser. The first `value` a field is given after the program
 takes control of it is always sent, even when the mirror already holds

@@ -6,7 +6,7 @@ import Criterion.Main (bench, bgroup, defaultMain, nfIO)
 import Data.IORef (writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
-import Halogen.VDom.DOM.Monad (createTextNode, runMemDOM)
+import Halogen.VDom.DOM.Monad (MirroredProps (..), createTextNode, noProps, runMemDOM)
 import Halogen.VDom.DOM.Monad.Native qualified as N
 import Halogen.VDom.Types (ElemName (..))
 import Prelude
@@ -22,7 +22,7 @@ main = do
       element name attributes properties children = do
         node <- N.newElement Nothing (ElemName name)
         writeIORef node.attrs (Map.fromList [((Nothing, key), value) | (key, value) <- attributes])
-        writeIORef node.props (Map.fromList properties)
+        writeIORef node.props noProps {values = Map.fromList properties}
         writeIORef node.kids children
         forM_ children $ \child -> writeIORef child.parentRef (Just node)
         pure node
