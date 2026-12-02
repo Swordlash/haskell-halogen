@@ -296,8 +296,13 @@ class (MonadDOM m) => MonadAttributes m where
   countHeldActions n el = lift (countHeldActions n el)
 
   -- | Make the element's @value@ this one, unless its count of held
-  -- actions ('countHeldActions') is above zero. 'False' when the count
-  -- held it and nothing was written.
+  -- actions ('countHeldActions') is above zero.
+  --
+  -- 'True': the element holds this value now, written or found there.
+  -- 'False': the count held it and nothing was written; the renderer
+  -- keeps the write as owed, and makes it once the held actions have
+  -- run. 'False' means a hold and nothing else, since only the end of a
+  -- held action makes an owed write.
   --
   -- The check and the write are one step with respect to the page's
   -- events: no listener runs between them. A browser runs a listener only
@@ -312,26 +317,34 @@ class (MonadDOM m) => MonadAttributes m where
 -- | 'setValueUnlessHeld' for a backend that keeps an element's properties
 -- in memory (the in-memory DOM, haskell-halogen-remote's mirror), given
 -- the element's count of held actions and its properties. 'Nothing' when
--- the value was held, @'Just' True@ when it was written, and @'Just'
+-- the count held the value, @'Just' True@ when it was written, and @'Just'
 -- False@ when the element held it already.
 --
 -- In memory, a reader's edit is made by another thread, which writes the
 -- properties and then runs the listener that counts. So the value is read
 -- first, then the count, and the write is made only if the value is still
--- the one first read: an edit that lands in between is left in place, as
--- a held one is.
+-- the one first read. A value that changed in between is not a hold, and
+-- no held action's end would make the write: the step is tried again on
+-- the new value, a few times, and then the value is written. An edit
+-- whose listener counts its action is then held at the next try.
 setMirroredValue :: IORef Int -> IORef (Map Text PropScalar) -> PropScalar -> IO (Maybe Bool)
-setMirroredValue holds props new = do
-  before <- M.lookup "value" <$> readIORef props
-  held <- (> 0) <$> readIORef holds
-  if held
-    then pure Nothing
-    else atomicModifyIORef' props (write before)
+setMirroredValue holds props new = attempt (3 :: Int)
   where
-    write before m
-      | now /= before = (m, Nothing)
-      | now == Just new = (m, Just False)
-      | otherwise = (M.insert "value" new m, Just True)
+    attempt tries = do
+      before <- M.lookup "value" <$> readIORef props
+      held <- (> 0) <$> readIORef holds
+      if held
+        then pure Nothing
+        else
+          atomicModifyIORef' props (write tries before) >>= \case
+            Nothing -> attempt (tries - 1)
+            Just answer -> pure answer
+    -- 'Nothing' when the value changed since it was read and tries are
+    -- left.
+    write tries before m
+      | now /= before && tries > 0 = (m, Nothing)
+      | now == Just new = (m, Just (Just False))
+      | otherwise = (M.insert "value" new m, Just (Just True))
       where
         now = M.lookup "value" m
 
