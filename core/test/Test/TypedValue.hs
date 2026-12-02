@@ -34,7 +34,7 @@ spec = xdescribe "a controlled text field" $ pure ()
 
 #else
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (ErrorCall (..), SomeException, finally, throwIO, try)
 import Control.Monad (void)
@@ -272,6 +272,34 @@ spec = describe "a controlled text field" $ do
       -- The node is out of the page, holding what the reader typed.
       T.property "value" field `shouldReturn` Just (T.ScalarText "abX")
 
+  it "makes a field's skipped write when the thread running its action is killed" $ do
+    gates <- newGates
+    seen <- newIORef []
+    entered <- newEmptyMVar
+    never <- newEmptyMVar
+    T.withView id (probe gates seen (EditBlocks entered never)) () $ \view -> do
+      let wait gate = T.within (("the test waited; the view: " <>) <$> T.html view) (takeMVar gate)
+      typeAtEnd view "a"
+      -- Another thread holds the loop while the reader types a K, and
+      -- renders, skipping the write; then it runs the K's action, which
+      -- waits on the loop until the thread is killed.
+      runner <- forkIO (T.click view ".bump")
+      wait gates.holding
+      typeAtEnd view "K"
+      putMVar gates.goOn ()
+      wait gates.rendered
+      putMVar gates.finish ()
+      wait entered
+      killThread runner
+      T.settle view
+      -- The action never kept the K. The write the render skipped is made
+      -- all the same, when the kill ends the action: the field counts the
+      -- actions under way, and one never counted out would keep the
+      -- field's skipped writes from ever being made.
+      fieldValue view `shouldReturn` "a"
+      T.textOf view ".text" `shouldReturn` "a"
+    putMVar never ()
+
   describe "what a listener hands the driver" $ do
     it "is an Action for an element that renders no value, and carries the field's calls for one that does" $ do
       seen <- newIORef []
@@ -364,6 +392,9 @@ data Editing
     EditNested
   | -- | Keeps it, and takes the field out of the page once it has an X.
     EditRemoves
+  | -- | Keeps it, but an edit with a K fills the first variable and waits
+    -- on the second, on the loop.
+    EditBlocks (MVar ()) (MVar ())
 
 -- | A field, and a button whose @value@ is the state's label. 'Hold' (the
 -- @.bump@ button) holds the loop as 'Bump' does, and sets the label to
@@ -408,6 +439,9 @@ probe gates seen editing =
           note ref
           modify (\s -> s {typed = t})
         EditRemoves -> modify (\s -> s {typed = t, shown = not (Text.any (== 'X') t)})
+        EditBlocks entered never
+          | Text.any (== 'K') t -> H.sync (liftIO (putMVar entered () >> takeMVar never))
+          | otherwise -> modify (\s -> s {typed = t})
       Ignored -> pure ()
       Pushed -> gets (.buttonRef) >>= note
       Hold -> do

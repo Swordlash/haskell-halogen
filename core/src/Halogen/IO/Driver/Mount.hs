@@ -35,6 +35,7 @@ import Halogen.Subscription qualified as HS
 import Halogen.Trace.Internal qualified as Trace
 import Halogen.VDom.DOM.Prop (ElemRef (..))
 import Type.Reflection (eqTypeRep, (:~~:) (..))
+import UnliftIO.Exception (tryAny)
 import Unsafe.Coerce (unsafeCoerce)
 import Web.DOM.Element (Element)
 import Web.DOM.Internal.Types (Node)
@@ -416,15 +417,19 @@ renderPass tree spec var = do
             same <- treeRunM tree (specSameElement spec current el)
             when same $ modifyIORef' var $ \d -> d {refs = M.delete p d.refs}
         Input.Action act -> enterCallback tree.loop (runHandler var (launchAction var act))
-        -- An action of an element that renders @value@: the element leaves
+        -- An action of a form field that renders @value@: the field leaves
         -- its @value@ alone until the action starts, which may be later, on
         -- the loop, after renders of a state that has not seen the event
         -- ('Input.FieldAction'). It is told just before the action runs, so
         -- the action's own render writes the value. A write a render
         -- skipped meanwhile, which no render has made since, is made once
-        -- the action's synchronous part has run. (A failure of it goes to
-        -- the console, as a failed action's does: it is not the work's to
-        -- fail, which would leave the component's queue of handlers open.)
+        -- the action's synchronous part has run, however it ended: the
+        -- field counts the actions under way, and one that never told it
+        -- it ended would keep its owed writes from ever being made. (A
+        -- synchronous failure of the write goes to the console, as a failed
+        -- action's does: it is not the work's to fail, which would leave
+        -- the component's queue of handlers open. An asynchronous one, the
+        -- kill of the thread running the loop, goes on to the loop.)
         --
         -- The work is queued on the loop, and kept in the component's
         -- queue of handlers while a render transaction is under way; it
@@ -432,10 +437,10 @@ renderPass tree spec var = do
         -- goes with it, so no count is left that matters.
         Input.FieldAction release act -> enterCallback tree.loop $ runHandler var $ do
           release.started
-          launchAction var act
-          try release.putBack >>= \case
-            Left (e :: SomeException) -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
-            Right () -> pass
+          launchAction var act `finally` do
+            tryAny release.putBack >>= \case
+              Left e -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
+              Right () -> pass
       childHandler :: act -> IO ()
       childHandler act = queueOrRun ds.pendingQueries (runHandler var (launchAction var act))
   (rendering, children, gone) <-
