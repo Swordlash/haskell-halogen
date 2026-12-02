@@ -2,13 +2,16 @@
 
 ## Unreleased
 
-Changed behaviour, with core's: the session sends the `value` of an
-`input` or a `textarea` only when the value the component renders differs
-from the one it rendered last, and then only when the mirror of the page
-does not hold it already. A `select`'s `value` is sent on every render:
-its options can change what the page's select shows with no event the
-session hears, so the mirror cannot tell, and the client writes it only
-when the page's select holds another.
+Changed behaviour, with core's: the session sends the `value` of a field
+the reader types text into (core's `typesText`: a `textarea`, an `input`
+of a text type) only when the value the component renders differs from
+the one it rendered last, and then only when the mirror of the page does
+not hold it already. The `value` of any other element (a `select`, a
+range, a file input) is sent on every render: the page can move it with
+no event the session hears (options reordered, a range clamped to its
+`max`), so the mirror cannot tell, and the client writes it only when the
+page's element holds another. Tags are compared without regard to ASCII
+case, so an `INPUT` the program makes is the page's `input`.
 A render of a state that has not seen a key the reader typed no longer
 sends the old text. An edit the component turns down while rendering the
 same value is no longer put back on the page. Over the wire the component

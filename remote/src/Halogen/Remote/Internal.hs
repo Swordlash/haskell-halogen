@@ -114,6 +114,7 @@ import Halogen.VDom.DOM.Monad
   , PropScalar (..)
   , StorageKind (..)
   , propScalar
+  , typesText
   )
 import Halogen.VDom.Types (ElemName (..), Namespace (..), elementInstanceOf)
 import Protolude hiding (Handler, handle, join)
@@ -830,18 +831,30 @@ instance MonadAttributes RemoteDOM where
     atomicModifyIORef' node.props (\m -> (Map.insert name scalar m, ()))
     record (SetProperty node.ident name scalar)
 
-  -- A @select@'s @value@ is never taken as equal to the mirror's. The
-  -- reconciler compares a select's rendered value with the element on every
-  -- patch, because options reordered or replaced change what the page's
-  -- select shows with no event the session hears; the mirror cannot know
-  -- that, so the value is sent, and the client writes it only when the
-  -- page's select holds another.
+  -- The @value@ of an element that is not a field the reader types text
+  -- into ('typesText': a @select@, a range, a file input, ...) is never
+  -- taken as equal to the mirror's. The reconciler compares such a value
+  -- with the element on every patch, because the page moves it without an
+  -- event the session hears (options reordered, a range clamped to its
+  -- @max@); the mirror holds only what was written and what events
+  -- reported, so the value is sent, and the client writes it only when the
+  -- page's element holds another. The element's @type@ is the mirror's, as
+  -- the program wrote it, a property or an attribute.
   propertyEquals (PropName name) value el =
     nodeOf (elementValue el) >>= \case
       Nothing -> pure False
-      Just node
-        | name == "value", ElementNode _ (ElemName "select") <- node.kind -> pure False
-        | otherwise -> (== Just (propScalar value)) . Map.lookup name <$> readIORef node.props
+      Just node -> do
+        props <- readIORef node.props
+        textField <- case node.kind of
+          ElementNode ns tag
+            | name == "value" -> do
+                attrs <- readIORef node.attrs
+                let type_ = case Map.lookup "type" props of
+                      Just (ScalarText t) -> Just t
+                      _ -> Map.lookup (Nothing, "type") attrs
+                pure (typesText ns tag type_)
+          _ -> pure True
+        pure (textField && Map.lookup name props == Just (propScalar value))
 
   removeProperty (PropName name) el = withNode (elementValue el) $ \node -> do
     atomicModifyIORef' node.props (\m -> (Map.delete name m, ()))

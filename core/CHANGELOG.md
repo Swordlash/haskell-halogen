@@ -2,15 +2,18 @@
 
 ## Unreleased
 
-Changed behaviour: a patch compares the `value` of an `input` or a
-`textarea` first with the value the program rendered last, as
+Changed behaviour: a patch compares the `value` of a field the reader
+types text into first with the value the program rendered last, as
 purescript-halogen-vdom does, and no longer only with what the element
-holds. An unchanged value is not written; a changed one is written unless
-the element already holds it. Before, a render of a state that had not yet
-seen the reader's key (its action queued behind other work) wrote the old
-text over what the reader typed: the action's own render wrote the new
-text again, and the caret jumped to the end of the field, or, on the
-JavaScript backend, keys could be lost.
+holds. Such a field is a `textarea`, or an `input` of type `text`,
+`search`, `url`, `tel`, `email`, `password` or `number`, or of no type or
+one the browser does not know (`Halogen.VDom.DOM.Monad.Class.typesText`
+and `textInputTypes`, both new). An unchanged value is not written; a
+changed one is written unless the element already holds it. Before, a
+render of a state that had not yet seen the reader's key (its action
+queued behind other work) wrote the old text over what the reader typed:
+the action's own render wrote the new text again, and the caret jumped to
+the end of the field, or, on the JavaScript backend, keys could be lost.
 
 What is given up: an edit the component turns down without changing the
 value it renders is no longer put back by the next render, since that
@@ -29,16 +32,20 @@ is the action of an earlier key when a second key came before it ran: it
 writes the first key's text, and the second key's action writes its own
 text again.
 
-A `select` is the exception: its rendered `value` is still compared with
-the element on every patch. What a select shows depends on its options,
-which the program renders too: options reordered or replaced under the
-same rendered value leave the browser's choice on whichever option element
-stays selected, and only that comparison puts the rendered choice back. A
-select has no caret to lose. The price: a render of a state that has not
-seen the reader's choice yet can put the old choice back for a moment while
-the page is busy. The choice is not lost: the event's value is read at the
-dispatch, and the action's render sets it again. Whether an element is a
-`select` is asked once, at the first patch that renders a `value`.
+Every other element keeps the comparison with the element on every patch:
+a `select`, a range, a date, a colour or a file input, a checkbox's
+`value`, a button's. The page moves their value without the reader typing
+(options reordered under a select, a range clamped to its `max` and let
+go when the `max` rises, a file chosen), and only that comparison puts the
+rendered value back; none of them has a caret to lose. The price: a render
+of a state that has not seen the reader's choice yet can put the old
+choice back for a moment while the page is busy. The choice is not lost:
+the event's value is read at the dispatch, and the action's render sets it
+again. Whether an element is a text field is decided once, at the first
+patch that renders a `value`, from its tag (without regard to ASCII case
+for HTML) and the `type` the props render then; a later change of `type`
+is not followed, and an element in another namespace is never a text
+field.
 
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when

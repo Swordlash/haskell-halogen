@@ -56,10 +56,10 @@ import Halogen.VDom.DOM.Monad (MemDOM, MonadAttributes (..), MonadDOM (..), Prop
 import Halogen.VDom.DOM.Monad.Native qualified as N
 import Halogen.VDom.DOM.Prop (Prop (..), PropValue (..), buildProp)
 import Halogen.VDom.Machine qualified as M
-import Halogen.VDom.Types (ElemName (..))
+import Halogen.VDom.Types (ElemName (..), Namespace (..))
 import Test.Hspec (Spec, describe, it, shouldReturn)
 import Web.DOM.Internal.Types (Element)
-import Web.HTML.Common (PropName (..))
+import Web.HTML.Common (AttrName (..), PropName (..))
 
 -- | The field's text, and a count other actions change.
 data Form = Form {text :: Text, other :: Int}
@@ -256,32 +256,79 @@ spec = describe "a controlled text field" $ do
       readIORef writes `shouldReturn` [("value", ScalarText "ab"), ("value", ScalarText "abc")]
       valueOf el `shouldReturn` Just (ScalarText "abc")
 
-    -- A select's choice also moves when its options change under the same
-    -- rendered value (hspec-halogen's Select example shows it in a
-    -- browser), so its value is compared with the element every time.
-    it "puts a select's rendered value back while it is unchanged, when the element holds another" $ do
-      (el, writes, steps) <- propMachine "select" "b"
-      setValue el "c"
-      steps "b"
-      readIORef writes `shouldReturn` [("value", ScalarText "b")]
-      valueOf el `shouldReturn` Just (ScalarText "b")
+  -- Which elements the rule covers: a field the reader types text into
+  -- keeps what it holds through a render of an unchanged value; any other
+  -- element has its rendered value put back, since the page moves it
+  -- without the reader typing (hspec-halogen's Choice and Controls examples
+  -- show a select and a range in a browser).
+  describe "a patch of an unchanged value" $ do
+    for_ textFields $ \(what, ns, tag, typed) ->
+      it ("writes nothing to " <> what <> " that holds another") $ do
+        (el, writes, steps) <- propMachineIn ns tag typed "a"
+        setValue el "ab"
+        steps "a"
+        readIORef writes `shouldReturn` []
+        valueOf el `shouldReturn` Just (ScalarText "ab")
+    for_ otherElements $ \(what, ns, tag, typed) -> do
+      it ("puts the value back in " <> what <> " that holds another") $ do
+        (el, writes, steps) <- propMachineIn ns tag typed "a"
+        setValue el "ab"
+        steps "a"
+        readIORef writes `shouldReturn` [("value", ScalarText "a")]
+        valueOf el `shouldReturn` Just (ScalarText "a")
+      it ("writes nothing to " <> what <> " that holds it") $ do
+        (_, writes, steps) <- propMachineIn ns tag typed "a"
+        steps "a"
+        readIORef writes `shouldReturn` []
 
-    it "writes nothing to a select that holds its rendered value" $ do
-      (_, writes, steps) <- propMachine "select" "b"
-      steps "b"
-      readIORef writes `shouldReturn` []
+-- | Fields the reader types text into: what each is, its namespace, its
+-- tag and the props that give its type.
+textFields :: [(String, Maybe Namespace, Text, [Prop ()])]
+textFields =
+  [ ("an input of no type", Nothing, "input", [])
+  , ("an input of type text", Nothing, "input", [typeProp "text"])
+  , ("an input of type search, given as an attribute", Nothing, "input", [Attribute Nothing (AttrName "type") "search"])
+  , ("an input of type EMAIL", Nothing, "input", [typeProp "EMAIL"])
+  , ("an input of type number", Nothing, "input", [typeProp "number"])
+  , ("an input of a type the browser does not know", Nothing, "input", [typeProp "no-such-type"])
+  , ("an INPUT", Nothing, "INPUT", [])
+  , ("an input in the XHTML namespace", Just (Namespace "http://www.w3.org/1999/xhtml"), "input", [])
+  , ("a textarea", Nothing, "textarea", [])
+  ]
+
+-- | Elements whose value the page can move, or that have no text to type.
+otherElements :: [(String, Maybe Namespace, Text, [Prop ()])]
+otherElements =
+  [ ("a select", Nothing, "select", [])
+  , ("a SELECT", Nothing, "SELECT", [])
+  , ("an input of type range", Nothing, "input", [typeProp "range"])
+  , ("an input of type file", Nothing, "input", [typeProp "file"])
+  , ("an input of type checkbox", Nothing, "input", [typeProp "checkbox"])
+  , ("an input of type date", Nothing, "input", [typeProp "date"])
+  , ("an input of type hidden", Nothing, "input", [typeProp "hidden"])
+  , ("a button", Nothing, "button", [])
+  , ("a textarea in another namespace", Just (Namespace "http://www.w3.org/2000/svg"), "textarea", [])
+  ]
+
+typeProp :: Text -> Prop ()
+typeProp t = Property (PropName "type") (TxtProp t)
 
 -- | 'buildProp' over an element of the tag in the in-memory DOM, rendered
 -- with a @value@ of the text, its writes logged: the element, the log, and
 -- a function that patches it with a @value@ of another text.
 propMachine :: Text -> Text -> IO (Element, IORef [(Text, PropScalar)], Text -> IO ())
-propMachine tag first = do
+propMachine tag = propMachineIn Nothing tag []
+
+-- | 'propMachine' for an element in a namespace, with props rendered
+-- before the @value@ every time (its @type@).
+propMachineIn :: Maybe Namespace -> Text -> [Prop ()] -> Text -> IO (Element, IORef [(Text, PropScalar)], Text -> IO ())
+propMachineIn ns tag extra first = do
   doc <- N.newDocument
-  node <- runMemDOM (createElement Nothing (ElemName tag) (N.fromNative doc))
+  node <- runMemDOM (createElement ns (ElemName tag) (N.fromNative doc))
   writes <- newIORef []
   let run :: LoggedT MemDOM a -> IO a
       run (LoggedT r) = runMemDOM (runReaderT r writes)
-      props t = [Property (PropName "value") (TxtProp t)] :: [Prop ()]
+      props t = extra <> [Property (PropName "value") (TxtProp t)] :: [Prop ()]
   s0 <- run (buildProp (\() -> pure ()) node (props first))
   writeIORef writes []
   current <- newIORef s0

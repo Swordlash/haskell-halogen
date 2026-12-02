@@ -51,11 +51,12 @@ type EventMap m a = Map Text (DomEventListener m, MutVar (PrimState m) (HandlerO
 data PropState m a = PropState
   { events :: MutVar (PrimState m) (EventMap m a)
   , props :: Map Text (Prop a)
-  , select :: Maybe Bool
-  -- ^ Whether the element is a @select@ (see 'diffProp' for why that
-  -- matters to its @value@). It is asked once, at the first patch that
-  -- renders a @value@, so that an element without one never pays for the
-  -- question; 'Nothing' until then.
+  , textField :: Maybe Bool
+  -- ^ Whether the element is a field the reader types text into
+  -- ('typesText'; see 'diffProp' for why that matters to its @value@). It
+  -- is asked once, at the first patch that renders a @value@, so that an
+  -- element without one never pays for the question; 'Nothing' until then.
+  -- A later change of the element's @type@ is not followed.
   }
 
 propToStrKey :: Prop i -> Text
@@ -90,7 +91,7 @@ buildProp emit el = renderProp
             PropState
               { events
               , props = ps1'
-              , select = Nothing
+              , textField = Nothing
               }
       pure $ V.Step () state patchProp haltProp
 
@@ -98,10 +99,10 @@ buildProp emit el = renderProp
     patchProp state ps2 = do
       events <- newMutVar mempty
       let PropState {events = prevEvents, props = ps1} = state
-      select <- case state.select of
-        Nothing | any rendersValue ps2 -> Just <$> isSelect
+      textField <- case state.textField of
+        Nothing | any rendersValue ps2 -> Just <$> isTextField ps2
         known -> pure known
-      let onThese = diffProp prevEvents events (select == Just True)
+      let onThese = diffProp prevEvents events (textField == Just True)
           onThis = removeProp prevEvents
           onThat = applyProp events
       props <- Util.diffWithKeyAndIxE ps1 ps2 propToStrKey onThese onThis onThat
@@ -109,7 +110,7 @@ buildProp emit el = renderProp
             PropState
               { events
               , props
-              , select
+              , textField
               }
       pure $ V.Step () nextState patchProp haltProp
 
@@ -117,14 +118,23 @@ buildProp emit el = renderProp
       Property (PropName "value") _ -> True
       _ -> False
 
-    -- An HTML @select@, by the name the backend gives the element: the
-    -- browser's @localName@, or the tag the in-memory DOM or remote's mirror
-    -- made it with.
-    isSelect :: m Bool
-    isSelect =
+    -- Whether the element is a field the reader types text into, by its
+    -- namespace and tag as the backend gives them (the browser's
+    -- @namespaceURI@ and @localName@, the tag the in-memory DOM or remote's
+    -- mirror made it with) and the @type@ the props render, as a property
+    -- or an attribute. The type is read from the props rather than the
+    -- element so that every backend answers alike: the in-memory DOM and
+    -- remote's mirror hold only what was written to them.
+    isTextField :: [Prop a] -> m Bool
+    isTextField ps =
       elementToNode el >>= nodeKind <&> \case
-        ElementKind ns (ElemName "select") -> maybe True (== Namespace "http://www.w3.org/1999/xhtml") ns
+        ElementKind ns name -> typesText ns name (lastMay (mapMaybe renderedType ps))
         _ -> False
+
+    renderedType = \case
+      Property (PropName "type") v | ScalarText t <- propScalar v -> Just t
+      Attribute Nothing (AttrName "type") t -> Just t
+      _ -> Nothing
 
     haltProp state = do
       case M.lookup "ref" state.props of
@@ -191,7 +201,7 @@ buildProp emit el = renderProp
       -> Prop a
       -> Prop a
       -> m (Prop a)
-    diffProp prevEvents events selectElement _ _ v1 v2 = do
+    diffProp prevEvents events textField _ _ v1 v2 = do
       let writeUnlessElementHolds :: forall v. PropName v -> PropValue v -> m (Prop a)
           writeUnlessElementHolds prop val = do
             isEqual <- propertyEquals prop val el
@@ -210,16 +220,23 @@ buildProp emit el = renderProp
         -- undo whatever the page changed in between: classes a JavaScript
         -- widget added, or a checkbox the user ticked.
         --
-        -- @value@ follows the same rule, as purescript-halogen-vdom's does,
-        -- with one more check. The reader edits a field's @value@ (an
-        -- @input@, a @textarea@), and the action that puts the
-        -- edit in the state runs later, on the component's loop. A render
-        -- that comes first is of a state that has not seen the edit. Its
-        -- value is the one rendered last, so it writes nothing, and the
-        -- text and the caret stay as the reader left them. When the
-        -- rendered value does change, it is written only if the element
-        -- does not hold it already: once the state has caught up with what
-        -- the reader typed, the write would only move the caret to the end.
+        -- @value@ is compared with the element whenever it is rendered, as
+        -- the page moves it: options reordered under a @select@, a range
+        -- clamped to its @max@ and let go when the @max@ rises, a file
+        -- chosen. The rendered value is written when the element holds
+        -- another.
+        --
+        -- A field the reader types text into ('typesText': a @textarea@,
+        -- an @input@ of a text type) is the exception, and follows the
+        -- first rule, as purescript-halogen-vdom's every @value@ does, with
+        -- one more check. The action that puts the reader's edit in the
+        -- state runs later, on the component's loop, and a render that
+        -- comes first is of a state that has not seen the edit. Its value
+        -- is the one rendered last, so it writes nothing, and the text and
+        -- the caret stay as the reader left them. When the rendered value
+        -- does change, it is written only if the element does not hold it
+        -- already: once the state has caught up with what the reader typed,
+        -- the write would only move the caret to the end.
         --
         -- What this gives up: an edit the component turns down without
         -- changing the value it renders stays in the field, because that
@@ -236,21 +253,18 @@ buildProp emit el = renderProp
         -- the first edit, which differs from the last rendered one, and the
         -- second edit's action then writes its own text again.
         --
-        -- A @select@ is the exception: its rendered @value@ is compared
-        -- with the element on every patch, as it was for every field
-        -- before. What a select shows depends on its options too, which the
-        -- program renders: options reordered or replaced under the same
-        -- rendered value leave the browser's choice on whichever option
-        -- node stays selected, and only a comparison with the element puts
-        -- the rendered choice back. A select has no caret to lose. Its
-        -- children are patched before its properties (see
-        -- "Halogen.VDom.DOM"), so the comparison sees the new options. The
-        -- price: a render of a state that has not seen the reader's choice
-        -- yet puts the old choice back for a moment, while the page is
-        -- busy; the choice itself is not lost, since the event's value is
-        -- read at the dispatch and the action's render sets it again.
+        -- The price for the other elements: a render of a state that has
+        -- not seen the reader's choice yet (a select, a range) puts the old
+        -- choice back for a moment while the page is busy. The choice is not
+        -- lost, since the event's value is read at the dispatch and the
+        -- action's render sets it again. An element's children are patched
+        -- before its properties (see "Halogen.VDom.DOM"), so the comparison
+        -- sees a select's new options. The properties of one element are
+        -- patched in the order the component renders them, so a range's
+        -- new @max@ is on the element when its @value@ is compared only if
+        -- the component renders @max@ first.
         (Property _ val1, Property prop2 val2)
-          | prop2 == "value" && selectElement ->
+          | prop2 == "value" && not textField ->
               writeUnlessElementHolds prop2 val2
           | propScalar val1 == propScalar val2 ->
               pure v2

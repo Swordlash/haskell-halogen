@@ -6,9 +6,10 @@
 -- element stays the selected one, and its text, and so its value, becomes
 -- @c@: the browser's choice moves with no input from the reader. Only a
 -- comparison of the rendered value with the element puts @b@ back, which is
--- why a patch compares a select's @value@ with the element every time
--- ("Halogen.VDom.DOM.Prop"), while an @input@'s is compared with the value
--- rendered last.
+-- why a patch compares the @value@ of a select, as of any element that is
+-- not a field the reader types text into, with the element every time
+-- ("Halogen.VDom.DOM.Prop"), while a text field's is compared with the
+-- value rendered last.
 module Example.Choice (component) where
 
 import Data.Row (Empty)

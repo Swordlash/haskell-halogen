@@ -11,7 +11,9 @@ module Test.Components
   , swapping
   , form
   , refusing
+  , refusingNamed
   , choosing
+  , choosingNamed
   , guardedForm
   , pointing
   , linking
@@ -32,6 +34,7 @@ module Test.Components
 where
 
 import Control.Monad.UUID (MonadUUID)
+import DOM.HTML.Indexed qualified as I
 import Data.Row (Empty, (.+), type (.==))
 import Data.Row qualified as Row
 import Data.Text qualified as T
@@ -157,7 +160,12 @@ data Submitted = Submitted
 -- | A field that shows its text and keeps no @x@: an edit with one is
 -- counted and turned down, so the component renders the same text again.
 refusing :: forall m. (Monad m) => H.Component H.VoidF () Void m
-refusing =
+refusing = refusingNamed "input"
+
+-- | 'refusing', its field made with the tag given, which the page takes
+-- without regard to case.
+refusingNamed :: forall m. (Monad m) => Text -> H.Component H.VoidF () Void m
+refusingNamed tag =
   H.component
     (\() -> pure ("" :: Text, 0 :: Int))
     render
@@ -168,7 +176,7 @@ refusing =
     render :: (Text, Int) -> H.ComponentHTML Text Empty m
     render (kept, refused) =
       HH.div_
-        [ HH.input [HP.id "field", HP.value kept, HE.onValueInput identity]
+        [ HH.element @I.HTMLinput (HH.ElemName tag) [HP.id "field", HP.value kept, HE.onValueInput identity] []
         , HH.p [HP.id "kept"] [HH.text kept]
         , HH.p [HP.id "refused"] [HH.text (show refused)]
         ]
@@ -176,7 +184,12 @@ refusing =
 -- | A select that always renders the value @b@, over options a button
 -- reorders, unkeyed.
 choosing :: forall m. (Monad m) => H.Component H.VoidF () Void m
-choosing =
+choosing = choosingNamed "select"
+
+-- | 'choosing', its select made with the tag given, which the page takes
+-- without regard to case.
+choosingNamed :: forall m. (Monad m) => Text -> H.Component H.VoidF () Void m
+choosingNamed tag =
   H.component
     (\() -> pure ["a", "b", "c" :: Text])
     render
@@ -185,7 +198,7 @@ choosing =
     render :: [Text] -> H.ComponentHTML [Text] Empty m
     render options =
       HH.div_
-        [ HH.select [HP.id "choice", HP.value "b"] [HH.option_ [HH.text o] | o <- options]
+        [ HH.element @I.HTMLselect (HH.ElemName tag) [HP.id "choice", HP.value "b"] [HH.option_ [HH.text o] | o <- options]
         , HH.button [HP.id "reorder", HE.onClick (const ["a", "c", "b"])] [HH.text "reorder"]
         ]
 

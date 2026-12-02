@@ -57,12 +57,12 @@
 --   modifier key, a link with no other @target@ and no @download@), and of
 --   nothing else.
 -- * Focus and selection are the page's, except where the component moves
---   the focus itself (above). The session sends the @value@ of an
---   @input@ or a @textarea@ only when the value rendered changed and
---   differs from the mirror's, and a @select@'s on every render (its
---   options can move the page's choice unheard); the client sets it only
---   when it differs from what the element holds, so text being typed is
---   not undone. Every event reports the values of its
+--   the focus itself (above). The session sends the @value@ of a field
+--   the reader types text into only when the value rendered changed and
+--   differs from the mirror's, and any other element's on every render
+--   (the page can move it unheard: a select's options, a range's @max@);
+--   the client sets it only when it differs from what the element holds,
+--   so text being typed is not undone. Every event reports the values of its
 --   target's form controls, which the mirror takes as the element's.
 -- * The page's address and its stores cross, as a mirror the client keeps
 --   up to date: the page says first where it is and what its stores hold of

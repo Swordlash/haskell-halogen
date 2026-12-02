@@ -20,6 +20,7 @@ import Test.Late qualified
 import Test.Window qualified
 #endif
 import Test.Choice qualified
+import Test.Controls qualified
 import Test.Counter qualified
 import Test.Delegated qualified
 import Test.Digits qualified
@@ -58,6 +59,7 @@ main = runBrowserTests $ parallel $ do
   describe "Async" (Test.Async.spec BrowserDOM)
   describe "Reconciliation" (Test.Reconcile.spec BrowserDOM)
   describe "A select's choice" (Test.Choice.spec BrowserDOM)
+  describe "Controls the page moves" (Test.Controls.spec BrowserDOM)
   describe "Dispatch" (Test.Dispatch.spec BrowserDOM)
   describe "Drag" (Test.Drag.spec BrowserDOM)
   describe "Editing" (Test.Editing.spec BrowserDOM)

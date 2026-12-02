@@ -188,8 +188,8 @@ spec = describe "a session" $ do
     Session.liveNodes session `shouldReturn` nodes
     Session.dispose session
 
-  it "sends no value for a field the reader typed in while the value rendered is unchanged, an edit turned down included" $ do
-    (session, wire, ops, _) <- mounted refusing
+  for_ ["input", "INPUT"] $ \tag -> it ("sends no value for an " <> toS tag <> " the reader typed in while the value rendered is unchanged, an edit turned down included") $ do
+    (session, wire, ops, _) <- mounted (refusingNamed tag)
     field <- required "input" (elementWithId ops "field")
     listener <- required "listener" (listenerOn ops field "input")
     let values patch = [v | SetProperty n "value" v <- patch, n == field]
@@ -205,8 +205,8 @@ spec = describe "a session" $ do
     values patch `shouldBe` []
     Session.dispose session
 
-  it "sends a select's value again when its options change under it" $ do
-    (session, wire, ops, _) <- mounted choosing
+  for_ ["select", "SELECT"] $ \tag -> it ("sends a " <> toS tag <> "'s value again when its options change under it") $ do
+    (session, wire, ops, _) <- mounted (choosingNamed tag)
     choice <- required "select" (elementWithId ops "choice")
     button <- required "button" (elementWithId ops "reorder")
     listener <- required "listener" (listenerOn ops button "click")

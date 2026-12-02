@@ -16,6 +16,8 @@ module Halogen.VDom.DOM.Monad.Class
   , propScalar
   , MonadDOM (..)
   , DomNodeKind (..)
+  , typesText
+  , textInputTypes
   , MonadAttributes (..)
   , MonadBrowserDOM (..)
   , StorageKind (..)
@@ -26,6 +28,7 @@ where
 
 import Control.Monad.Primitive (PrimMonad)
 import Control.Monad.Trans.Identity (IdentityT (..))
+import Data.Text qualified as Text
 import HPrelude
 import Halogen.VDom.DOM.HandlerOptions (HandlerOptions)
 import Halogen.VDom.Types
@@ -79,6 +82,63 @@ propScalar = \case
   BoolProp x -> ScalarBool x
   TxtProp x -> ScalarText x
   ViaTxtProp f x -> ScalarText (f x)
+
+-- | Whether an element is a field the reader types text into: a
+-- @textarea@, or an @input@ of one of the 'textInputTypes', or of no type
+-- or a type the browser does not know (which it treats as @text@). It takes
+-- the element's namespace, its tag and its @type@, if it has one.
+--
+-- The reconciler writes such a field's @value@ only when the value
+-- rendered changes ("Halogen.VDom.DOM.Prop"), so that a render of a state
+-- that has not seen the reader's key leaves the key and the caret alone.
+-- Every other element, a @select@, a range, a file input, has its rendered
+-- @value@ compared with the element on every patch: the page moves their
+-- value without the reader typing (options reordered, a range clamped to
+-- its @max@, a file chosen). Remote's mirror asks the same question.
+--
+-- Tags of HTML elements are compared without regard to ASCII case, as the
+-- browser makes @INPUT@ an @input@; the @type@ too. An element in another
+-- namespace (SVG, MathML) is never a text field.
+typesText :: Maybe Namespace -> ElemName -> Maybe Text -> Bool
+typesText ns (ElemName tag) type_
+  | not html = False
+  | name == "textarea" = True
+  | name == "input" = maybe True ((`notElem` otherInputTypes) . asciiLower) type_
+  | otherwise = False
+  where
+    name = asciiLower tag
+    html = case ns of
+      Nothing -> True
+      Just (Namespace uri) -> uri == "http://www.w3.org/1999/xhtml"
+    asciiLower = Text.map (\c -> if c >= 'A' && c <= 'Z' then chr (ord c + 32) else c)
+
+-- | The @type@s of an @input@ the reader types text into, with a caret:
+-- those to which the HTML specification applies the selection API or
+-- free text entry. An @input@ of no type, or of a type the browser does
+-- not know, is a @text@ input too ('typesText').
+textInputTypes :: [Text]
+textInputTypes = ["text", "search", "url", "tel", "email", "password", "number"]
+
+-- | The other @type@s the browser knows, whose value the page can move
+-- without the reader typing, or that have no text to type into.
+otherInputTypes :: [Text]
+otherInputTypes =
+  [ "hidden"
+  , "checkbox"
+  , "radio"
+  , "file"
+  , "submit"
+  , "image"
+  , "reset"
+  , "button"
+  , "color"
+  , "date"
+  , "datetime-local"
+  , "month"
+  , "week"
+  , "time"
+  , "range"
+  ]
 
 -- | What a node already in the tree is, as far as adopting it goes: what
 -- 'Halogen.VDom.DOM.hydrateVDom' compares with what a component renders
