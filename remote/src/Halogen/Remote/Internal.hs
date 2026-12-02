@@ -199,6 +199,10 @@ data RemoteNode = RemoteNode
   , heldActions :: IORef Int
   -- ^ The element's count of held actions ('countHeldActions'): while it
   -- is above zero, a render leaves the element's @value@ alone.
+  , valueSent :: IORef Bool
+  -- ^ Whether the program has sent the element a @value@ since it last
+  -- removed it. Until it has, the mirror's @value@ is only what the page
+  -- last reported, which may be behind what the page shows.
   }
 
 instance Eq RemoteNode where
@@ -306,6 +310,7 @@ blank sink ident kind =
     <*> newIORef Map.empty
     <*> newIORef []
     <*> newIORef 0
+    <*> newIORef False
   where
     handle = withNativeObject (operations sink ident kind handle) (toJSInt ident)
 
@@ -842,6 +847,7 @@ instance MonadAttributes RemoteDOM where
 
   removeProperty (PropName name) el = withNode (elementValue el) $ \node -> do
     atomicModifyIORef' node.props (\m -> (Map.delete name m, ()))
+    when (name == "value") $ writeIORef node.valueSent False
     record (RemoveProperty node.ident name)
 
   countHeldActions n el = withNode (elementValue el) $ \node ->
@@ -850,6 +856,13 @@ instance MonadAttributes RemoteDOM where
   -- The mirror takes a reader's edit from the event that reports it, on
   -- the thread that then runs the listener ('deliver'), so the mirror's
   -- step is the in-memory one. A write it makes goes to the client.
+  --
+  -- The mirror learns a field's @value@ only from events, so a field the
+  -- program did not control may show text the mirror has not seen (typed
+  -- with no @input@ listener). The first @value@ sent after control is
+  -- taken goes to the client even when the mirror already holds it; the
+  -- client then compares it with the field itself. Later ones are sent
+  -- only when the mirror differs.
   setValueUnlessHeld value el =
     nodeOf (elementValue el) >>= \case
       Nothing -> pure True
@@ -858,7 +871,8 @@ instance MonadAttributes RemoteDOM where
         liftIO (setMirroredValue node.heldActions node.props scalar) >>= \case
           Nothing -> pure False
           Just written -> do
-            when written $ record (SetProperty node.ident "value" scalar)
+            sent <- atomicModifyIORef' node.valueSent (True,)
+            when (written || not sent) $ record (SetProperty node.ident "value" scalar)
             pure True
 
 -- | The session's document stands for the window too, as the in-memory

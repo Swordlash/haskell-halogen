@@ -188,6 +188,20 @@ spec = describe "a session" $ do
     Session.liveNodes session `shouldReturn` nodes
     Session.dispose session
 
+  it "sends the value of a field the program takes control of, even when the mirror holds it" $ do
+    (session, wire, ops, _) <- mounted controlling
+    field <- required "field" (elementWithId ops "field")
+    button <- required "button" (elementWithId ops "take")
+    focused <- required "focus listener" (listenerOn ops field "focus")
+    clicked <- required "click listener" (listenerOn ops button "click")
+    -- The page says the field is empty as it takes focus. The reader then
+    -- types, which the session does not hear: it listens for no input.
+    Session.receive session (eventFor focused field "focus" (object ["type" .= ("focus" :: Text), "currentTarget" .= object ["value" .= ("" :: Text), "tagName" .= ("INPUT" :: Text)]]))
+    Session.receive session (clickOn clicked button)
+    patch <- nextOps wire
+    [v | SetProperty n "value" v <- patch, n == field] `shouldBe` [ScalarText ""]
+    Session.dispose session
+
   it "gives a click's handler where the click was" $ do
     (session, wire, ops, _) <- mounted pointing
     button <- required "button" (elementWithId ops "point")

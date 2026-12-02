@@ -10,6 +10,7 @@ module Test.Components
   , toggling
   , swapping
   , form
+  , controlling
   , guardedForm
   , pointing
   , linking
@@ -167,6 +168,28 @@ form =
         [HP.id "form", HP.action "/elsewhere", HE.onSubmit (const Submitted)]
         [ HH.button [HP.id "submit"] [HH.text "send"]
         , HH.span [HP.id "submitted"] [HH.text (show n)]
+        ]
+
+data Controlling = Focused | Take
+
+-- | A field the program does not control, which listens for focus only,
+-- and a button that takes control of it: from then on it renders the
+-- field's @value@, empty.
+controlling :: forall m. (Monad m) => H.Component H.VoidF () Void m
+controlling =
+  H.component
+    (\() -> pure False)
+    render
+    [ H.onAction $ \case
+        Focused -> pass
+        Take -> put True
+    ]
+  where
+    render :: Bool -> H.ComponentHTML Controlling Empty m
+    render controlled =
+      HH.div_
+        [ HH.input ([HP.id "field", HE.onFocus (const Focused)] <> [HP.value "" | controlled])
+        , HH.button [HP.id "take", HE.onClick (const Take)] [HH.text "take"]
         ]
 
 -- | 'form', its handler declared with 'HE.preventingDefault' and
