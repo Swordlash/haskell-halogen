@@ -319,8 +319,10 @@ spec = describe "a controlled text field" $ do
       field <- T.element view ".field"
       raced view gates (typeAtEnd view "X") (pure ())
       (null <$> T.find view ".field") `shouldReturn` True
-      -- The node is out of the page, holding what the reader typed.
+      -- The node is out of the page, holding what the reader typed, and
+      -- its action, abandoned, is counted out of it.
       T.property "value" field `shouldReturn` Just (T.ScalarText "abX")
+      readIORef field.heldActions `shouldReturn` 0
 
   describe "what a listener hands the driver" $ do
     it "is an Action for an element that renders no value, and carries the field's calls for one that does" $ do

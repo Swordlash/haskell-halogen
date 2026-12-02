@@ -39,9 +39,11 @@ rendered again while an action waits is held, and written once that
 action has run, as if it had stayed. Only `value` is held, and only on an `input`, a
 `<textarea>` or a `<select>`: any other element's `value` (a `<button>`'s)
 is written at every render as before, and `checked` and `selectedIndex`
-are too. An element that is not such a field holds nothing: its
-listeners hand on their actions as before, after reading one reference
-the element's machine makes. Components are written as before.
+are too. An element that is not such a field, or a field that has never
+rendered `value`, holds nothing: its listeners hand on their actions as
+before, after reading one reference the element's machine makes. A field
+that has rendered `value` holds its actions for as long as it is there,
+also while it renders none, so that a `value` rendered again is held. Components are written as before.
 
 `Halogen.Query.Input.Input` has a new constructor, `FieldAction`, with
 `FieldRelease`: an action of a form field that renders `value`, carrying

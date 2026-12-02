@@ -11,7 +11,8 @@ newtype RefLabel = RefLabel Text
 data Input msg
   = Action msg
   | -- | An action raised by a listener of a form field (an @input@, a
-    -- @textarea@, a @select@) that renders a @value@. The action may run
+    -- @textarea@, a @select@) that has rendered a @value@ (and may render
+    -- it again). The action may run
     -- later than the listener, on the component's loop, after renders of
     -- states that have not seen the event; until it starts, those renders
     -- leave the field's @value@ alone, so that they do not take what the

@@ -232,10 +232,12 @@ buildPropWith holding emit el = renderProp
     -- the calls that end the wait and make a write skipped meanwhile
     -- ('Holding''s @wrap@).
     --
-    -- Only a form field that renders @value@ is 'Held'. Any other
-    -- element's listener (a button's click, a @mousemove@) reads that it
-    -- is not and hands its message on as it is, as before: no count, no
-    -- cell, no mask. So does a listener when the renderer gave no
+    -- Only a form field that has rendered @value@ is 'Held', and it stays
+    -- so while it renders none, so that a @value@ rendered again is held
+    -- for the actions raised meanwhile. Any other element's listener (a
+    -- button's click, a @mousemove@, a field that never rendered @value@)
+    -- reads that it is not and hands its message on as it is, as before:
+    -- no count, no cell, no mask. So does a listener when the renderer gave no
     -- 'Holding' ('Halogen.VDom.DOM.Prop.buildProp'): nothing could make a
     -- skipped write later, so nothing is held.
     raise :: IORef HoldCell -> a -> m ()

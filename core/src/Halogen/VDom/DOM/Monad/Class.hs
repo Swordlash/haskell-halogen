@@ -326,7 +326,8 @@ class (MonadDOM m) => MonadAttributes m where
 -- the one first read. A value that changed in between is not a hold, and
 -- no held action's end would make the write: the step is tried again on
 -- the new value, a few times, and then the value is written. An edit
--- whose listener counts its action is then held at the next try.
+-- that lands during the step is held if its listener has counted its
+-- action by the next try, and written over otherwise.
 setMirroredValue :: IORef Int -> IORef (Map Text PropScalar) -> PropScalar -> IO (Maybe Bool)
 setMirroredValue holds props new = attempt (3 :: Int)
   where
