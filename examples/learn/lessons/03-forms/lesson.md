@@ -5,6 +5,8 @@ The browser stores text typed into an `<input>`. To keep component state and the
 - `HE.onValueInput SetName` produces a `SetName` action containing the current text. `handleAction` saves it in state.
 - `HP.value state.name` sets the displayed value from state. When `Submit` clears `name`, the field clears too.
 
+A render writes `value` only when it differs from the value rendered last, so a render that comes before the action of a key leaves the key, and the caret, where the reader put them. The same holds for a `textarea` and a `select`. A component that refuses an edit while keeping the same `name` therefore leaves the edit in the field: to take it out, render a different value or set the element's value yourself.
+
 `HP` is `Halogen.HTML.Properties`. It provides `HP.value`, `HP.placeholder`, `HP.type_` and `HP.checked`. Input types such as `InputCheckbox` and button types such as `ButtonSubmit` come from `DOM.HTML.Indexed`.
 
 Checkboxes use `HP.checked` and `HE.onChecked`, which supplies a `Bool`. Properties are checked against the element type: `HP.checked` on a button does not compile. Reading records with `state.name` requires `OverloadedRecordDot`.

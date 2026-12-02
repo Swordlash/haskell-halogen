@@ -930,8 +930,8 @@ query selector = below
 -- the caller's thread, which hands the component's action to its tree's
 -- loop. The mirror of the node it was heard on first takes the values the
 -- page reports its form controls hold, since a reader typing changes them
--- without the program's doing, and the reconciler compares a @value@ it
--- renders with the element's. An event for a listener the program no longer
+-- without the program's doing, and the reconciler compares a changed
+-- @value@ it renders with the element's before it writes it. An event for a listener the program no longer
 -- has (one whose removal crossed the wire after the event left) is dropped.
 deliver :: Recorder -> EventMessage -> Event -> IO ()
 deliver recorder message event = do

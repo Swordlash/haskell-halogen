@@ -188,6 +188,23 @@ spec = describe "a session" $ do
     Session.liveNodes session `shouldReturn` nodes
     Session.dispose session
 
+  it "sends no value for a field the reader typed in while the value rendered is unchanged, an edit turned down included" $ do
+    (session, wire, ops, _) <- mounted refusing
+    field <- required "input" (elementWithId ops "field")
+    listener <- required "listener" (listenerOn ops field "input")
+    let values patch = [v | SetProperty n "value" v <- patch, n == field]
+    -- The action's own render: the value changes to what the page reports
+    -- the field holds, so nothing is sent.
+    Session.receive session (inputOn listener field "a")
+    (values <$> nextOps wire) `shouldReturn` []
+    -- An edit turned down: the component renders "a" again, the value
+    -- rendered last, and the page keeps "ax" (deliberate: no put-back).
+    Session.receive session (inputOn listener field "ax")
+    patch <- nextOps wire
+    [t | SetText _ t <- patch] `shouldBe` ["1"]
+    values patch `shouldBe` []
+    Session.dispose session
+
   it "gives a click's handler where the click was" $ do
     (session, wire, ops, _) <- mounted pointing
     button <- required "button" (elementWithId ops "point")

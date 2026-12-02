@@ -10,6 +10,7 @@ module Test.Components
   , toggling
   , swapping
   , form
+  , refusing
   , guardedForm
   , pointing
   , linking
@@ -151,6 +152,25 @@ swapping =
         ]
 
 data Submitted = Submitted
+
+-- | A field that shows its text and keeps no @x@: an edit with one is
+-- counted and turned down, so the component renders the same text again.
+refusing :: forall m. (Monad m) => H.Component H.VoidF () Void m
+refusing =
+  H.component
+    (\() -> pure ("" :: Text, 0 :: Int))
+    render
+    [ H.onAction $ \typed -> modify $ \(kept, refused) ->
+        if T.any (== 'x') typed then (kept, refused + 1) else (typed, refused)
+    ]
+  where
+    render :: (Text, Int) -> H.ComponentHTML Text Empty m
+    render (kept, refused) =
+      HH.div_
+        [ HH.input [HP.id "field", HP.value kept, HE.onValueInput identity]
+        , HH.p [HP.id "kept"] [HH.text kept]
+        , HH.p [HP.id "refused"] [HH.text (show refused)]
+        ]
 
 -- | A form whose submission the component counts, which the page must not
 -- carry out itself (a navigation would end the test's page).

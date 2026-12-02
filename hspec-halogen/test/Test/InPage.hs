@@ -12,6 +12,7 @@ module Test.InPage
   )
 where
 
+import Control.Monad.UUID (MonadUUID)
 import Halogen.JSBits (Safety (..), browserJS)
 import Protolude
 import Test.Agreement qualified
@@ -30,7 +31,7 @@ $( browserJS
      ]
  )
 
-spec :: forall m -> (MonadBrowserTest m) => Spec
+spec :: forall m -> (MonadBrowserTest m, MonadUUID m) => Spec
 spec m = withoutRunner $ do
   describe "Counter" (Test.Counter.spec m)
   describe "Agreement" (Test.Agreement.spec m)

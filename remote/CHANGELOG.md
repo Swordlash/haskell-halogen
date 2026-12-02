@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Changed behaviour, with core's: the session sends a field's `value` only
+when the value the component renders differs from the one it rendered
+last, and then only when the mirror of the page does not hold it already.
+A render of a state that has not seen a key the reader typed no longer
+sends the old text. An edit the component turns down while rendering the
+same value is no longer put back on the page. Over the wire the component
+cannot write the element itself (an assignment to an element's `value`
+does not cross), so it has to render a different value.
+
 The probe's answer carries the activity's new `asleep` count (core's
 `Halogen.Activity`), and `remote.js` passes it on to the page's probe and
 adds it into the sum there; an answer without it, from a program built

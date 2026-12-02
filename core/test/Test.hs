@@ -41,6 +41,7 @@ import Test.SvgAttributes qualified as SvgAttributes
 import Test.Sync qualified as Sync
 import Test.ThunkSlots qualified as ThunkSlots
 import Test.Trace qualified as Trace
+import Test.TypedValue qualified as TypedValue
 import Test.WebFields qualified as WebFields
 import Test.WindowEvents qualified as WindowEvents
 
@@ -83,5 +84,6 @@ main = hspec $ do
   Sync.spec
   ThunkSlots.spec
   Trace.spec
+  TypedValue.spec
   WebFields.spec
   WindowEvents.spec

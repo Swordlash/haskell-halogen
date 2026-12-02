@@ -181,16 +181,37 @@ buildProp emit el = renderProp
         -- undo whatever the page changed in between: classes a JavaScript
         -- widget added, or a checkbox the user ticked.
         --
-        -- @value@ is the exception, compared against the element itself on
-        -- every patch: the user edits it, so an unchanged rendered value is not
-        -- evidence that the element still holds it, and a component that turns
-        -- an edit down expects its value put back.
+        -- @value@ follows the same rule, as purescript-halogen-vdom's does,
+        -- with one more check. The reader edits a field's @value@ (an
+        -- @input@, a @textarea@, a @select@), and the action that puts the
+        -- edit in the state runs later, on the component's loop. A render
+        -- that comes first is of a state that has not seen the edit. Its
+        -- value is the one rendered last, so it writes nothing, and the
+        -- text and the caret stay as the reader left them. When the
+        -- rendered value does change, it is written only if the element
+        -- does not hold it already: once the state has caught up with what
+        -- the reader typed, the write would only move the caret to the end.
+        --
+        -- What this gives up: an edit the component turns down without
+        -- changing the value it renders stays in the field, because that
+        -- render's value is the one rendered last. A component that turns
+        -- an edit down renders another value, or writes the element itself.
+        --
+        -- What this does not cover: a rendered value that changes while an
+        -- edit's action waits is written over the edit, and the caret goes
+        -- to the end. One case is a value the program sets itself (a reset,
+        -- a text from elsewhere): the edit's action, when it runs, stores
+        -- the text read at the edit's dispatch and writes it over the
+        -- program's. The other is the action of an earlier edit when a
+        -- second edit came before it ran: that action renders the text of
+        -- the first edit, which differs from the last rendered one, and the
+        -- second edit's action then writes its own text again.
         (Property _ val1, Property prop2 val2)
+          | propScalar val1 == propScalar val2 ->
+              pure v2
           | prop2 == "value" -> do
               isEqual <- propertyEquals "value" val2 el
               unless isEqual $ setProperty prop2 val2 el
-              pure v2
-          | propScalar val1 == propScalar val2 ->
               pure v2
           | otherwise -> do
               setProperty prop2 val2 el

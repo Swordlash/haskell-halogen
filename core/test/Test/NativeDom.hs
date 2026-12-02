@@ -415,16 +415,21 @@ spec = describe "native VDom" $ do
       assertEqual "a changed value is written" [("className", "b")]
         =<< N.propertyList (N.toNative (extract s2))
 
-    -- Except for value, which the user edits: a component that turns an edit
-    -- down renders the same value again and expects it put back.
-    it "puts back a value the element no longer holds" $ do
+    -- value too, which the reader edits: a render of a state that has not
+    -- seen the edit yet must not write the old text over it. The price is
+    -- that an edit the component turns down while rendering the same value
+    -- stays (see "Test.TypedValue").
+    it "leaves what the reader typed while the rendered value is unchanged, an edit turned down included" $ do
       (vspec, _) <- newSpec
       s0 <- build vspec $ el "input" [Property "value" (TxtProp "kept")] []
       let element = N.fromNative (N.toNative (extract s0)) :: Element
       runMemDOM $ setProperty "value" (TxtProp "typed") element
-      s1 <- step s0 $ el "input" [Property "value" (TxtProp "kept")] []
-      assertEqual "value restored" [("value", "kept")]
+      s1 <- step s0 $ el "input" [Property "value" (TxtProp ("" <> "kept"))] []
+      assertEqual "the reader's text stays" [("value", "typed")]
         =<< N.propertyList (N.toNative (extract s1))
+      s2 <- step s1 $ el "input" [Property "value" (TxtProp "other")] []
+      assertEqual "a changed value is written" [("value", "other")]
+        =<< N.propertyList (N.toNative (extract s2))
 
     -- The "value" special case in diffProp consults propertyEquals to avoid
     -- clobbering an input the user is typing into. The JS backend compares

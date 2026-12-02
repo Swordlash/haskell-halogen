@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+Changed behaviour: a patch compares a field's `value` (an `input`, a
+`textarea`, a `select`) first with the value the program rendered last, as
+purescript-halogen-vdom does, and no longer only with what the element
+holds. An unchanged value is not written; a changed one is written unless
+the element already holds it. Before, a render of a state that had not yet
+seen the reader's key (its action queued behind other work) wrote the old
+text over what the reader typed: the action's own render wrote the new
+text again, and the caret jumped to the end of the field, or, on the
+JavaScript backend, keys could be lost.
+
+What is given up: an edit the component turns down without changing the
+value it renders is no longer put back by the next render, since that
+render's value equals the last one rendered. An input that keeps only
+digits and renders the same digits after a letter is typed now shows the
+letter. A component that turns an edit down has to render a different
+value, or write the element itself (`value_set` of
+`Web.HTML.HTMLInputElement` through `H.sync`, with the element from a
+ref).
+
+Still not covered: a rendered value that changes while a key's action
+waits is written over that key, and the caret goes to the end. One case is
+a value the program sets itself: the key's action, when it runs, stores the
+text read at the key's dispatch and writes it over the program's. The other
+is the action of an earlier key when a second key came before it ran: it
+writes the first key's text, and the second key's action writes its own
+text again.
+
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when
 the action first used the value, not while the event was dispatched:

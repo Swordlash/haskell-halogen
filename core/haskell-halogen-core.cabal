@@ -307,6 +307,10 @@ test-suite Halogen-core-test
                       time,
                       unliftio-core,
                       unordered-containers
+    -- Test.TypedValue's logging backend, built only over the in-memory DOM.
+    if (!arch(wasm32) && !arch(javascript)) || flag(wasi)
+      build-depends:  primitive,
+                      transformers
     
     other-modules:  Test.Activity
                     Test.Control
@@ -342,6 +346,7 @@ test-suite Halogen-core-test
                     Test.Sync
                     Test.ThunkSlots
                     Test.Trace
+                    Test.TypedValue
                     Test.Utils
                     Test.WebFields
                     Test.WindowEvents
