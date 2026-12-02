@@ -379,10 +379,13 @@ renderComponent tree spec var = do
             -- (it runs the loop, and the kill goes on to the loop), the rest
             -- would be lost: a field's action among them would never count
             -- its field's hold out, and the field would never be written
-            -- again. So the drain hands what it has not run yet, and what
-            -- was queued meanwhile, to the loop, for the thread the loop
-            -- goes to next, and closes the queue. Under one mask, as the
-            -- loop's other hand-overs are.
+            -- again. So the drain hands the one it was in, what it has not
+            -- run yet, and what was queued meanwhile, to the loop, for the
+            -- thread the loop goes to next, and closes the queue. Under one
+            -- mask, as the loop's other hand-overs are. Each piece of work
+            -- runs once however often it is called ('once'): the one the
+            -- kill cut short may not have begun (the kill can arrive as the
+            -- drain lets it run), and then it runs on the next thread.
             handlers = mask $ \restore -> drain restore
             drain restore = do
               pending <- readIORef ds.pendingHandlers
@@ -395,7 +398,7 @@ renderComponent tree spec var = do
             runEach restore = \case
               [] -> pass
               h : rest -> do
-                restore h `onException` handOn rest
+                restore h `onException` handOn (h : rest)
                 runEach restore rest
             handOn rest = do
               later <- atomicModifyIORef' ds.pendingHandlers (Nothing,)
@@ -404,6 +407,20 @@ renderComponent tree spec var = do
         (passes >> writeIORef ds.inPass False)
           `onException` (writeIORef ds.inPass False >> when outermost handlers)
         when outermost handlers
+
+-- | Work that runs at most once, however often it is called. It is
+-- claimed under a mask, as its first step, and the body is given the
+-- mask's @restore@: a kill that arrives before the claim leaves it to run
+-- when called again, and one after the claim reaches the body, masked or
+-- not as the body chooses. Each action the component's HTML raises is
+-- such work, so that the drain of the queue of handlers can hand on the
+-- one a kill cut short without running it twice.
+once :: ((forall a. IO a -> IO a) -> IO ()) -> IO (IO ())
+once body = do
+  taken <- newIORef False
+  pure $ mask $ \restore -> do
+    already <- atomicModifyIORef' taken (True,)
+    unless already (body restore)
 
 -- | One walk of the component's HTML against what it rendered last.
 --
@@ -437,7 +454,9 @@ renderPass tree spec var = do
           for_ held $ \current -> do
             same <- treeRunM tree (specSameElement spec current el)
             when same $ modifyIORef' var $ \d -> d {refs = M.delete p d.refs}
-        Input.Action act -> enterCallback tree.loop (runHandler var (launchAction var act))
+        Input.Action act -> do
+          work <- once (\restore -> restore (launchAction var act))
+          enterCallback tree.loop (runHandler var work)
         -- An action of a form field that renders @value@: the field leaves
         -- its @value@ alone until the action starts, which may be later, on
         -- the loop, after renders of a state that has not seen the event
@@ -468,23 +487,31 @@ renderPass tree spec var = do
         -- queue of handlers while a render transaction is under way; it
         -- runs unless the tree is disposed of first, and then the element
         -- goes with it, so no count is left that matters.
-        Input.FieldAction release act -> enterCallback tree.loop $ runHandler var $ mask $ \restore -> do
-          let alive = readIORef var >>= \d -> (== Alive) <$> readIORef d.life
-              end =
-                alive >>= \case
-                  False -> release.abandon
-                  True ->
-                    tryAny release.putBack >>= \case
-                      Left e -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
-                      Right () -> pass
-          alive >>= \case
-            False -> release.abandon
-            True -> do
-              release.started
-              restore (launchAction var act) `onException` end
-              end
+        --
+        -- The work runs once however often it is called ('once'), so that
+        -- a drain of the queue cut short can hand it on whether or not it
+        -- had begun.
+        Input.FieldAction release act -> do
+          work <- once $ \restore -> do
+            let alive = readIORef var >>= \d -> (== Alive) <$> readIORef d.life
+                end =
+                  alive >>= \case
+                    False -> release.abandon
+                    True ->
+                      tryAny release.putBack >>= \case
+                        Left e -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
+                        Right () -> pass
+            alive >>= \case
+              False -> release.abandon
+              True -> do
+                release.started
+                restore (launchAction var act) `onException` end
+                end
+          enterCallback tree.loop (runHandler var work)
       childHandler :: act -> IO ()
-      childHandler act = queueOrRun ds.pendingQueries (runHandler var (launchAction var act))
+      childHandler act = do
+        work <- once (\restore -> restore (launchAction var act))
+        queueOrRun ds.pendingQueries (runHandler var work)
   (rendering, children, gone) <-
     ( do
         rendering <-

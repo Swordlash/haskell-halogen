@@ -34,8 +34,14 @@
 --
 -- Every field action the driver takes out of a component's queue of
 -- handlers is run or abandoned: if the thread draining the queue is
--- killed, what it had not run yet goes back to the loop, for the thread
--- the loop goes to next (@renderComponent@ in "Halogen.IO.Driver.Mount").
+-- killed, the action it was in and what it had not run yet go back to
+-- the loop, for the thread the loop goes to next, and each runs once
+-- (@renderComponent@ and @once@ in "Halogen.IO.Driver.Mount"). One seam
+-- is left, in the loop itself ("Halogen.IO.Driver.Runtime"'s @runLoop@):
+-- work it has taken off its queue and is about to run is lost if the kill
+-- arrives just then, and a field's action queued behind a busy loop is
+-- such work. The loop would have to hand that work on too, which it can
+-- do only for work that runs once.
 --
 -- The driver (@renderPass@ in "Halogen.IO.Driver.Mount") calls @started@
 -- and installs what ends the action under one mask, so the kill of the

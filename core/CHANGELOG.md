@@ -37,7 +37,11 @@ old text back before the outer action stores the edit. A field that goes,
 or whose component has closed, owes no write. A `value` dropped while
 an action waits is a reset like any other write: the field keeps what the
 reader typed until the action has run, and a `value` rendered again
-before then replaces the reset. Only `value` is held, and only on a field
+before then replaces the reset; the reset is the empty text, written
+like any other value, so in the in-memory DOM a field that dropped its
+`value` holds `""` rather than no `value` property. If the thread
+running a component's actions after a render is killed in one of them,
+the others are handed to the loop's next thread rather than lost. Only `value` is held, and only on a field
 whose value the reader types or picks: a `<textarea>`, a `<select>`, and
 an `input` of any type but `button`, `submit`, `reset`, `image`,
 `checkbox`, `radio`, `hidden` and `file`. The input's `type` is read

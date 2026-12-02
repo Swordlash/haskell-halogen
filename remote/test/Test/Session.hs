@@ -202,6 +202,32 @@ spec = describe "a session" $ do
     [v | SetProperty n "value" v <- patch, n == field] `shouldBe` [ScalarText ""]
     Session.dispose session
 
+  it "sends the value of a field taken, let go and taken again, and the reset of one let go" $ do
+    (session, wire, ops, _) <- mounted controlling
+    field <- required "field" (elementWithId ops "field")
+    let button name = do
+          b <- required name (elementWithId ops name)
+          l <- required "click listener" (listenerOn ops b "click")
+          pure (clickOn l b)
+        values patch = [v | SetProperty n "value" v <- patch, n == field] <> [ScalarText "" | RemoveProperty n "value" <- patch, n == field]
+    takeSet <- button "take-set"
+    takeEmpty <- button "take"
+    dropIt <- button "drop"
+    Session.receive session takeSet
+    (values <$> nextOps wire) `shouldReturn` [ScalarText "set"]
+    -- Let go: the page's field is reset.
+    Session.receive session dropIt
+    (values <$> nextOps wire) `shouldReturn` [ScalarText ""]
+    -- The reader types what the session does not hear; taking the field
+    -- again with the empty text resets it, though the mirror reads empty.
+    Session.receive session takeEmpty
+    (values <$> nextOps wire) `shouldReturn` [ScalarText ""]
+    -- Let go of a field whose mirror reads empty: the page is told all the
+    -- same, since the reader may have typed in it.
+    Session.receive session dropIt
+    (values <$> nextOps wire) `shouldReturn` [ScalarText ""]
+    Session.dispose session
+
   it "gives a click's handler where the click was" $ do
     (session, wire, ops, _) <- mounted pointing
     button <- required "button" (elementWithId ops "point")

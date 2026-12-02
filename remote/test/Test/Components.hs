@@ -170,26 +170,29 @@ form =
         , HH.span [HP.id "submitted"] [HH.text (show n)]
         ]
 
-data Controlling = Focused | Take
+data Controlling = Focused | Take Text | Drop
 
--- | A field the program does not control, which listens for focus only,
--- and a button that takes control of it: from then on it renders the
--- field's @value@, empty.
+-- | A field the program does not control at first, which listens for
+-- focus only, and buttons that take control of it with an empty or a set
+-- text (rendering its @value@) and let go of it again (rendering none).
 controlling :: forall m. (Monad m) => H.Component H.VoidF () Void m
 controlling =
   H.component
-    (\() -> pure False)
+    (\() -> pure Nothing)
     render
     [ H.onAction $ \case
         Focused -> pass
-        Take -> put True
+        Take t -> put (Just t)
+        Drop -> put Nothing
     ]
   where
-    render :: Bool -> H.ComponentHTML Controlling Empty m
+    render :: Maybe Text -> H.ComponentHTML Controlling Empty m
     render controlled =
       HH.div_
-        [ HH.input ([HP.id "field", HE.onFocus (const Focused)] <> [HP.value "" | controlled])
-        , HH.button [HP.id "take", HE.onClick (const Take)] [HH.text "take"]
+        [ HH.input ([HP.id "field", HE.onFocus (const Focused)] <> [HP.value t | Just t <- [controlled]])
+        , HH.button [HP.id "take", HE.onClick (const (Take ""))] [HH.text "take"]
+        , HH.button [HP.id "take-set", HE.onClick (const (Take "set"))] [HH.text "take set"]
+        , HH.button [HP.id "drop", HE.onClick (const Drop)] [HH.text "drop"]
         ]
 
 -- | 'form', its handler declared with 'HE.preventingDefault' and

@@ -864,7 +864,11 @@ instance MonadAttributes RemoteDOM where
   -- with no @input@ listener). The first @value@ sent after control is
   -- taken goes to the client even when the mirror already holds it; the
   -- client then compares it with the field itself. Later ones are sent
-  -- only when the mirror differs.
+  -- only when the mirror differs, except the empty text, which is always
+  -- sent: the renderer lets go of a form field's @value@ by writing the
+  -- empty text through this step (so that a hold covers it), and after
+  -- that the field is the reader's again, whatever the mirror reads. An
+  -- empty text sent to a field that holds it changes nothing there.
   setValueUnlessHeld value el =
     nodeOf (elementValue el) >>= \case
       Nothing -> pure True
@@ -874,7 +878,7 @@ instance MonadAttributes RemoteDOM where
           Nothing -> pure False
           Just written -> do
             sent <- atomicModifyIORef' node.valueSent (True,)
-            when (written || not sent) $ record (SetProperty node.ident "value" scalar)
+            when (written || not sent || scalar == ScalarText "") $ record (SetProperty node.ident "value" scalar)
             pure True
 
 -- | The session's document stands for the window too, as the in-memory
