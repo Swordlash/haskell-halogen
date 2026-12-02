@@ -67,6 +67,8 @@ $( browserJS
      , ("js_set_property", "js_set_property", Safe, [t|JSText -> JSVal -> Element -> IO ()|])
      , ("js_property_equals", "js_property_equals", Unsafe, [t|JSText -> JSVal -> Element -> IO Bool|])
      , ("js_remove_property", "js_remove_property", Unsafe, [t|JSText -> Element -> IO ()|])
+     , ("js_count_held_actions", "js_count_held_actions", Unsafe, [t|Int -> Element -> IO ()|])
+     , ("js_set_value_unless_held", "js_set_value_unless_held", Safe, [t|JSVal -> Element -> IO Bool|])
      , ("js_remove_attribute", "js_remove_attribute", Unsafe, [t|JSVal -> JSText -> Element -> IO ()|])
      , ("js_has_attribute", "js_has_attribute", Unsafe, [t|JSVal -> JSText -> Element -> IO Bool|])
      , ("js_add_event_listener", "js_add_event_listener", Unsafe, [t|JSText -> EventListener -> EventTarget -> IO ()|])
@@ -146,6 +148,8 @@ instance MonadAttributes BrowserDOM where
   setProperty (PropName name) val el = liftIO $ js_set_property (toJSText name) (propValueToJSVal val) el
   propertyEquals (PropName name) val el = liftIO $ js_property_equals (toJSText name) (propValueToJSVal val) el
   removeProperty (PropName name) el = liftIO $ js_remove_property (toJSText name) el
+  countHeldActions n el = liftIO $ js_count_held_actions n el
+  setValueUnlessHeld val el = liftIO $ js_set_value_unless_held (propValueToJSVal val) el
   removeAttribute ns (AttrName name) el = liftIO $ js_remove_attribute (namespace ns) (toJSText name) el
   hasAttribute ns (AttrName name) el = liftIO $ js_has_attribute (namespace ns) (toJSText name) el
 

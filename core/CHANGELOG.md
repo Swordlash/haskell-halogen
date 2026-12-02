@@ -23,25 +23,41 @@ on the backend:
   `initialState`, say) has its action queued on both backends, with the
   same effect on the caret.
 
-Now an element's `value` is not written while an action one of its own
-listeners raised waits to start; the action's own render, and every
+Now a form field's `value` is not written while an action one of its
+own listeners raised waits to start; the action's own render, and every
 later one, writes it as before, so an edit the component turns down is
 still put back. A write skipped that way that no render has made by the
 time the action's synchronous part has run (the action left the state as
 it was, or was a key press the component ignores, or a memoized node
 skipped the field) is made then, so that a value the program set in
-between still reaches the field. Only `value` is held, on an input, a
-`<textarea>` or a `<select>`; `checked` and `selectedIndex` are written
-as before. An element that renders no `value` holds nothing: its
+between still reaches the field. An action that dispatches an event on
+its own field (from an `H.sync`) runs that event's action inside it; the
+write is made only once the outer action has run, so it cannot put the
+old text back before the outer action stores the edit. A field that goes
+owes no write. Only `value` is held, and only on an `input`, a
+`<textarea>` or a `<select>`: any other element's `value` (a `<button>`'s)
+is written at every render as before, and `checked` and `selectedIndex`
+are too. An element that is not such a field holds nothing: its
 listeners hand on their actions as before, after reading one reference
 the element's machine makes. Components are written as before.
 
 `Halogen.Query.Input.Input` has a new constructor, `FieldAction`, with
-`FieldRelease`: an action of an element that renders `value`, carrying
+`FieldRelease`: an action of a form field that renders `value`, carrying
 the calls the driver makes before and after it. `Halogen.VDom.Driver`
 makes it, and the driver handles it; a renderer of one's own that never
 makes one, and code that only builds `Input`s, need not change. A match
 on `Input` without a wildcard now needs a case for it.
+
+`MonadAttributes` has two new methods, `countHeldActions` and
+`setValueUnlessHeld`: each element's count of actions waiting to start
+is kept by the backend, which checks it and writes `value` in one step,
+so that no key typed between a check and a write is written over. In a
+browser the count is kept in JavaScript and the step is one call. The
+in-memory DOM keeps it on the node (`NativeNode` has a new field,
+`heldActions`), and `setMirroredValue` is its step, for a backend that
+mirrors a page in memory. Both methods have lifted defaults, so an
+instance for a transformer needs nothing new; a backend of its own needs
+both.
 
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when

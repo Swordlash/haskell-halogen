@@ -141,3 +141,25 @@ function js_ready_state(element) {
 
 
 function js_property_equals(name, value, element) { return element[name] === value; }
+
+// Each element's count of held actions: the actions its listeners raised
+// that have not started to run yet (countHeldActions in
+// Halogen.VDom.DOM.Monad.Class). Kept here, in JavaScript, so that the
+// check of the count and the write of the value are one call: a browser
+// runs no listener in the middle of a call.
+const halogen_held_actions = new WeakMap();
+
+function js_count_held_actions(n, element) {
+  halogen_held_actions.set(element, (halogen_held_actions.get(element) || 0) + n);
+}
+
+// Writes the element's value unless actions are held; false when held.
+function js_set_value_unless_held(value, element) {
+  if ((halogen_held_actions.get(element) || 0) > 0) {
+    return false;
+  }
+  if (element.value !== value) {
+    element.value = value;
+  }
+  return true;
+}

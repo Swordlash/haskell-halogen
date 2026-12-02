@@ -176,6 +176,9 @@ data NativeNode = NativeNode
   , performed :: IORef [Performed]
   -- ^ What the program did to the node through the @Web.*@ types, last
   -- first ('performedOn' gives them in order).
+  , heldActions :: IORef Int
+  -- ^ The element's count of held actions ('countHeldActions'): while it
+  -- is above zero, a render leaves the element's @value@ alone.
   }
 
 -- | What a program did to a node through the @Web.*@ types (the fields
@@ -308,6 +311,7 @@ newNode k = do
     <*> newIORef Nothing
     <*> newIORef []
     <*> newIORef []
+    <*> newIORef 0
 
 -- | The value every handle of a node holds: the node, answering for itself
 -- when the program uses a member of it through the @Web.*@ types
@@ -1734,3 +1738,9 @@ instance MonadAttributes MemDOM where
     liftIO
       $ modifyIORef' (toNative el).props
       $ M.delete name
+  countHeldActions n el =
+    liftIO $ atomicModifyIORef'_ (toNative el).heldActions (+ n)
+  setValueUnlessHeld val el =
+    liftIO $ do
+      let node = toNative el
+      isJust <$> setMirroredValue node.heldActions node.props (propScalar val)

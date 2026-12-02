@@ -10,11 +10,11 @@ newtype RefLabel = RefLabel Text
 -- happened to a ref's element.
 data Input msg
   = Action msg
-  | -- | An action raised by a listener of an element that renders a
-    -- @value@ (a text field, a @textarea@, a @select@). The action may run
+  | -- | An action raised by a listener of a form field (an @input@, a
+    -- @textarea@, a @select@) that renders a @value@. The action may run
     -- later than the listener, on the component's loop, after renders of
     -- states that have not seen the event; until it starts, those renders
-    -- leave the element's @value@ alone, so that they do not take what the
+    -- leave the field's @value@ alone, so that they do not take what the
     -- reader typed off the field. The driver calls 'FieldRelease''s
     -- @started@ just before the action runs, and its @putBack@ once the
     -- action's synchronous part has run. "Halogen.VDom.Driver" makes these
@@ -30,14 +30,17 @@ data Input msg
     RefUpdate RefLabel (ElemRef Element)
   deriving (Functor)
 
--- | The calls a 'FieldAction' carries to the driver.
+-- | The calls a 'FieldAction' carries to the driver. Each counts once,
+-- however often it is called, and @putBack@ only after @started@.
 data FieldRelease = FieldRelease
   { started :: IO ()
-  -- ^ Ends the element's wait for this action: its renders write its
-  -- @value@ again, unless another of its actions still waits. A second
-  -- call does nothing.
+  -- ^ Ends the field's wait for this action: its renders write its
+  -- @value@ again, unless another of its actions still waits.
   , putBack :: IO ()
-  -- ^ Writes the element's @value@ as the last render had it, if a render
-  -- skipped the write while the action waited, no render has made it
-  -- since, and none of the element's actions still waits.
+  -- ^ Says the action's synchronous part has run. If it was the outermost
+  -- of the field's actions under way (an action that dispatches an event
+  -- on its own field runs that event's action inside it), the field's
+  -- @value@ is written as the last render had it, if a render skipped the
+  -- write while an action waited, no render has made it since, and none
+  -- of the field's actions still waits.
   }

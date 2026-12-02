@@ -40,12 +40,14 @@ import Control.Exception (ErrorCall (..), SomeException, finally, throwIO, try)
 import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.IO.Unlift (MonadUnliftIO)
-import Control.Monad.State.Class (get, modify, put)
+import Control.Monad.State.Class (get, gets, modify, put)
+import Control.Monad.UUID (MonadUUID)
 import Data.Foldable (for_)
 import Data.Aeson qualified as Aeson
 import Data.Foldable (traverse_)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Control.Monad (when)
+import Data.Map.Strict qualified as M
 import Data.Row (Empty)
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -57,7 +59,8 @@ import Halogen.HTML.Properties qualified as HP
 import Halogen.IO.Driver (ChildSlots (..), RenderSpec (..))
 import Halogen.Query.Input (FieldRelease (..), Input (..))
 import Halogen.Test.Native qualified as T
-import Halogen.VDom.DOM.Monad (MemDOM, runMemDOM)
+import Halogen.VDom.DOM.Monad (MemDOM, MonadAttributes (..), PropValue (..), runMemDOM, setMirroredValue)
+import Web.DOM.Internal.Types (Element)
 import Halogen.VDom.DOM.Monad.Native qualified as N
 import Halogen.VDom.Driver (renderSpec)
 import Test.Hspec (Spec, describe, expectationFailure, it, shouldReturn)
@@ -234,6 +237,41 @@ spec = describe "a controlled text field" $ do
         fieldValue view `shouldReturn` "ABC"
         T.textOf view ".text" `shouldReturn` "ABC"
 
+  it "makes a write it skipped only once the field's outermost action has run, not from an action nested in it" $ do
+    gates <- newGates
+    seen <- newIORef []
+    T.withView id (probe gates seen EditNested) () $ \view -> do
+      typeAtEnd view "a"
+      typeAtEnd view "b"
+      raced view gates (typeAtEnd view "X") (pure ())
+      -- The action dispatched a key on its own field before it stored the
+      -- edit: the key's action, nested in it, left the field as the reader
+      -- typed it.
+      readIORef seen `shouldReturn` ["a", "ab", "abX"]
+      fieldValue view `shouldReturn` "abX"
+      T.textOf view ".text" `shouldReturn` "abX"
+
+  it "writes a button's value while a click's action is queued" $ do
+    gates <- newGates
+    seen <- newIORef []
+    T.withView id (probe gates seen EditKeeps) () $ \view -> do
+      raced view gates (T.click view ".push") (pure ())
+      -- The click's action read the button after the render that set it.
+      readIORef seen `shouldReturn` ["new"]
+
+  it "makes no write to a field that its own action removed" $ do
+    gates <- newGates
+    seen <- newIORef []
+    T.withView id (probe gates seen EditRemoves) () $ \view -> do
+      typeAtEnd view "a"
+      typeAtEnd view "b"
+      field <- T.element view ".field"
+      raced view gates (typeAtEnd view "X") (pure ())
+      (null <$> T.find view ".field") `shouldReturn` True
+      T.textOf view ".text" `shouldReturn` "abX"
+      -- The node is out of the page, holding what the reader typed.
+      T.property "value" field `shouldReturn` Just (T.ScalarText "abX")
+
   describe "what a listener hands the driver" $ do
     it "is an Action for an element that renders no value, and carries the field's calls for one that does" $ do
       seen <- newIORef []
@@ -264,6 +302,32 @@ spec = describe "a controlled text field" $ do
         rerender "a"
         valueOf container `shouldReturn` "a"
 
+    it "leaves the value to the element's count, which the backend checks in the step that writes" $ do
+      withRendered (const (pure ())) listeners $ \container rerender -> do
+        field <- N.querySelector ".field" container >>= maybe (fail "no field") pure
+        let el = N.fromNative field :: Element
+        -- A count the element holds, from wherever it came, keeps a render
+        -- from writing the value: the renderer keeps no count of its own.
+        runMemDOM (countHeldActions 1 el)
+        rerender "b"
+        valueOf container `shouldReturn` "a"
+        runMemDOM (setValueUnlessHeld (TxtProp "c") el) `shouldReturn` False
+        runMemDOM (countHeldActions (-1) el)
+        rerender "b"
+        valueOf container `shouldReturn` "b"
+        runMemDOM (setValueUnlessHeld (TxtProp "c") el) `shouldReturn` True
+        valueOf container `shouldReturn` "c"
+
+    it "says in the in-memory step whether the count held the value, it was written, or the element held it" $ do
+      holds <- newIORef 0
+      props <- newIORef (M.singleton "value" (N.ScalarText "a"))
+      setMirroredValue holds props (N.ScalarText "a") `shouldReturn` Just False
+      setMirroredValue holds props (N.ScalarText "b") `shouldReturn` Just True
+      M.lookup "value" <$> readIORef props `shouldReturn` Just (N.ScalarText "b")
+      modifyIORef' holds (+ 1)
+      setMirroredValue holds props (N.ScalarText "c") `shouldReturn` Nothing
+      M.lookup "value" <$> readIORef props `shouldReturn` Just (N.ScalarText "b")
+
     it "counts an action released twice, by the driver and by the listener, once" $ do
       held <- newIORef []
       let handler i = for_ (released i) $ \r -> do
@@ -278,6 +342,78 @@ spec = describe "a controlled text field" $ do
         typeIn container ".field" "abc"
         rerender "a"
         valueOf container `shouldReturn` "abc"
+
+-- | The state of 'probe': the field's text, whether the field is shown, a
+-- button's value, and the refs of the field and the button.
+data Probe = Probe
+  { typed :: Text
+  , shown :: Bool
+  , label :: Text
+  , fieldRef :: H.RefLabel
+  , buttonRef :: H.RefLabel
+  }
+
+data ProbeAction = Edited Text | Ignored | Pushed | Hold
+
+-- | What 'probe' does with an edit of its field.
+data Editing
+  = -- | Keeps it.
+    EditKeeps
+  | -- | Dispatches a key on its own field first (a key the component
+    -- ignores), notes what the field holds after it, then keeps the edit.
+    EditNested
+  | -- | Keeps it, and takes the field out of the page once it has an X.
+    EditRemoves
+
+-- | A field, and a button whose @value@ is the state's label. 'Hold' (the
+-- @.bump@ button) holds the loop as 'Bump' does, and sets the label to
+-- @new@. A click of the @.push@ button notes the button's @value@ as the
+-- action reads it, through its ref.
+probe :: forall m. (MonadUnliftIO m, MonadUUID m) => Gates -> IORef [Text] -> Editing -> H.Component H.VoidF () Void m
+probe gates seen editing =
+  H.component
+    ( \() -> do
+        fieldRef <- H.newRefLabel "field"
+        buttonRef <- H.newRefLabel "button"
+        pure Probe {typed = "", shown = True, label = "old", fieldRef, buttonRef}
+    )
+    render
+    [H.onAction act]
+  where
+    render :: Probe -> H.ComponentHTML ProbeAction Empty m
+    render s =
+      HH.div_
+        $ [ HH.input [HP.class_ (HH.ClassName "field"), HP.ref s.fieldRef, HP.value s.typed, HE.onValueInput Edited, HE.onKeyDown (const Ignored)]
+          | s.shown
+          ]
+        <> [ HH.span [HP.class_ (HH.ClassName "text")] [HH.text s.typed]
+           , HH.button [HP.class_ (HH.ClassName "push"), HP.ref s.buttonRef, HP.value s.label, HE.onClick (const Pushed)] [HH.text "push"]
+           , HH.button [HP.class_ (HH.ClassName "bump"), HE.onClick (const Hold)] [HH.text "bump"]
+           ]
+    note :: H.RefLabel -> H.HalogenM Probe ProbeAction Empty Void m ()
+    note ref = do
+      el <- H.getRef ref
+      for_ el $ \e -> H.sync $ liftIO $ do
+        value <- T.property "value" (N.toNative e)
+        for_ value $ \case
+          T.ScalarText t -> modifyIORef' seen (<> [t])
+          _ -> pure ()
+    act = \case
+      Edited t -> case editing of
+        EditKeeps -> modify (\s -> s {typed = t})
+        EditNested -> do
+          ref <- gets (.fieldRef)
+          el <- H.getRef ref
+          for_ el $ \e -> H.sync (liftIO (N.dispatch "keydown" (Aeson.object ["key" Aeson..= ("Shift" :: Text)]) (N.toNative e)))
+          note ref
+          modify (\s -> s {typed = t})
+        EditRemoves -> modify (\s -> s {typed = t, shown = not (Text.any (== 'X') t)})
+      Ignored -> pure ()
+      Pushed -> gets (.buttonRef) >>= note
+      Hold -> do
+        H.sync (liftIO (putMVar gates.holding () >> takeMVar gates.goOn))
+        modify (\s -> s {label = "new"})
+        H.sync (liftIO (putMVar gates.rendered () >> takeMVar gates.finish))
 
 -- | The actions of 'listeners'.
 data Listened = Clicked | Entered Text

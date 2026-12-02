@@ -114,6 +114,7 @@ import Halogen.VDom.DOM.Monad
   , PropScalar (..)
   , StorageKind (..)
   , propScalar
+  , setMirroredValue
   )
 import Halogen.VDom.Types (ElemName (..), Namespace (..), elementInstanceOf)
 import Protolude hiding (Handler, handle, join)
@@ -195,6 +196,9 @@ data RemoteNode = RemoteNode
   , attrs :: IORef (Map (Maybe Text, Text) Text)
   , props :: IORef (Map Text PropScalar)
   , listening :: IORef [(Text, ListenerId)]
+  , heldActions :: IORef Int
+  -- ^ The element's count of held actions ('countHeldActions'): while it
+  -- is above zero, a render leaves the element's @value@ alone.
   }
 
 instance Eq RemoteNode where
@@ -301,6 +305,7 @@ blank sink ident kind =
     <*> newIORef Map.empty
     <*> newIORef Map.empty
     <*> newIORef []
+    <*> newIORef 0
   where
     handle = withNativeObject (operations sink ident kind handle) (toJSInt ident)
 
@@ -838,6 +843,23 @@ instance MonadAttributes RemoteDOM where
   removeProperty (PropName name) el = withNode (elementValue el) $ \node -> do
     atomicModifyIORef' node.props (\m -> (Map.delete name m, ()))
     record (RemoveProperty node.ident name)
+
+  countHeldActions n el = withNode (elementValue el) $ \node ->
+    atomicModifyIORef' node.heldActions (\c -> (c + n, ()))
+
+  -- The mirror takes a reader's edit from the event that reports it, on
+  -- the thread that then runs the listener ('deliver'), so the mirror's
+  -- step is the in-memory one. A write it makes goes to the client.
+  setValueUnlessHeld value el =
+    nodeOf (elementValue el) >>= \case
+      Nothing -> pure True
+      Just node -> do
+        let scalar = propScalar value
+        liftIO (setMirroredValue node.heldActions node.props scalar) >>= \case
+          Nothing -> pure False
+          Just written -> do
+            when written $ record (SetProperty node.ident "value" scalar)
+            pure True
 
 -- | The session's document stands for the window too, as the in-memory
 -- DOM's does: a listener on the window is a listener on node 0, which the

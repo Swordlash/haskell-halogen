@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+`RemoteDOM` keeps each mirrored element's count of held actions (core's
+new `countHeldActions` and `setValueUnlessHeld`): a render leaves a form
+field's `value` alone while an action of its listeners waits to start,
+as in the browser.
+
 The probe's answer carries the activity's new `asleep` count (core's
 `Halogen.Activity`), and `remote.js` passes it on to the page's probe and
 adds it into the sum there; an answer without it, from a program built

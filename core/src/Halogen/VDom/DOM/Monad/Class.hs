@@ -17,6 +17,7 @@ module Halogen.VDom.DOM.Monad.Class
   , MonadDOM (..)
   , DomNodeKind (..)
   , MonadAttributes (..)
+  , setMirroredValue
   , MonadBrowserDOM (..)
   , StorageKind (..)
   , storagePrefix
@@ -26,6 +27,7 @@ where
 
 import Control.Monad.Primitive (PrimMonad)
 import Control.Monad.Trans.Identity (IdentityT (..))
+import Data.Map.Strict qualified as M
 import HPrelude
 import Halogen.VDom.DOM.HandlerOptions (HandlerOptions)
 import Halogen.VDom.Types
@@ -280,6 +282,58 @@ class (MonadDOM m) => MonadAttributes m where
   hasAttribute :: Maybe Namespace -> AttrName -> DomElement m -> m Bool
   default hasAttribute :: (LiftsAttributes t n m) => Maybe Namespace -> AttrName -> DomElement m -> m Bool
   hasAttribute ns name el = lift (hasAttribute ns name el)
+
+  -- | Add to the element's count of held actions: the actions its
+  -- listeners raised that have not started to run yet. The library's
+  -- renderer ("Halogen.VDom.Driver") counts one up when a listener of a
+  -- form field raises an action, and one down just before the action
+  -- runs. While the count is above zero, 'setValueUnlessHeld' leaves the
+  -- element's @value@ alone. The count is the element's, kept by the
+  -- backend, so that the backend can check it in the same step as it
+  -- writes @value@.
+  countHeldActions :: Int -> DomElement m -> m ()
+  default countHeldActions :: (LiftsAttributes t n m) => Int -> DomElement m -> m ()
+  countHeldActions n el = lift (countHeldActions n el)
+
+  -- | Make the element's @value@ this one, unless its count of held
+  -- actions ('countHeldActions') is above zero. 'False' when the count
+  -- held it and nothing was written.
+  --
+  -- The check and the write are one step with respect to the page's
+  -- events: no listener runs between them. A browser runs a listener only
+  -- between two JavaScript calls, so there the step is one call. Were it
+  -- two, a render could find the count at zero, be preempted while the
+  -- reader types a key and its listener counts its action, and then write
+  -- the old text over the key.
+  setValueUnlessHeld :: PropValue a -> DomElement m -> m Bool
+  default setValueUnlessHeld :: (LiftsAttributes t n m) => PropValue a -> DomElement m -> m Bool
+  setValueUnlessHeld value el = lift (setValueUnlessHeld value el)
+
+-- | 'setValueUnlessHeld' for a backend that keeps an element's properties
+-- in memory (the in-memory DOM, haskell-halogen-remote's mirror), given
+-- the element's count of held actions and its properties. 'Nothing' when
+-- the value was held, @'Just' True@ when it was written, and @'Just'
+-- False@ when the element held it already.
+--
+-- In memory, a reader's edit is made by another thread, which writes the
+-- properties and then runs the listener that counts. So the value is read
+-- first, then the count, and the write is made only if the value is still
+-- the one first read: an edit that lands in between is left in place, as
+-- a held one is.
+setMirroredValue :: IORef Int -> IORef (Map Text PropScalar) -> PropScalar -> IO (Maybe Bool)
+setMirroredValue holds props new = do
+  before <- M.lookup "value" <$> readIORef props
+  held <- (> 0) <$> readIORef holds
+  if held
+    then pure Nothing
+    else atomicModifyIORef' props (write before)
+  where
+    write before m
+      | now /= before = (m, Nothing)
+      | now == Just new = (m, Just False)
+      | otherwise = (M.insert "value" new m, Just True)
+      where
+        now = M.lookup "value" m
 
 -- | 'LiftsDOM', for a backend that also has attributes.
 type LiftsAttributes t n m = (LiftsDOM t n m, MonadAttributes n)

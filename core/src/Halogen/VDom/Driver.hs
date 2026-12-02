@@ -113,7 +113,7 @@ mkSpec
   :: forall m action slots
    . (DOM.MonadBrowserDOM m, MonadUnliftIO m)
   => Adoption
-  -> (m () -> IO ())
+  -> (forall x. m x -> IO x)
   -> (Input action -> m ())
   -> IORef (ChildRenderer m action slots)
   -> Collecting m slots action
@@ -442,8 +442,7 @@ renderSpecWith adoption document container =
           -- For a field's value a render skipped, written later by the
           -- driver (see 'FieldAction').
           u <- askUnliftIO
-          let runner = unliftIO u
-          let spec = mkSpec adoption runner handler renderChildRef collecting document
+          let spec = mkSpec adoption (unliftIO u) handler renderChildRef collecting document
           machine <- V.buildVDom spec vdom
           pure (machine, renderChildRef)
         hydrate candidate = do
@@ -451,8 +450,7 @@ renderSpecWith adoption document container =
           collecting <- newIORef Nothing
           -- The same as for 'build'.
           u <- askUnliftIO
-          let runner = unliftIO u
-          let spec = mkSpec adoption runner handler renderChildRef collecting document
+          let spec = mkSpec adoption (unliftIO u) handler renderChildRef collecting document
           machine <- V.hydrateVDom spec candidate vdom
           pure (machine, renderChildRef)
 
