@@ -425,22 +425,43 @@ renderPass tree spec var = do
         -- skipped meanwhile, which no render has made since, is made once
         -- the action's synchronous part has run, however it ended: the
         -- field counts the actions under way, and one that never told it
-        -- it ended would keep its owed writes from ever being made. (A
-        -- synchronous failure of the write goes to the console, as a failed
-        -- action's does: it is not the work's to fail, which would leave
-        -- the component's queue of handlers open. An asynchronous one, the
-        -- kill of the thread running the loop, goes on to the loop.)
+        -- it ended would keep its owed writes from ever being made.
+        --
+        -- @started@ and the cleanup are installed under one mask, as the
+        -- loop's other hand-overs are: the kill of the loop's thread cannot
+        -- come after the action is counted as running and before what
+        -- counts it out is in place. The cleanup runs masked, after the
+        -- action; a kill that arrives meanwhile is delivered after it, and
+        -- goes on to the loop. (A synchronous failure of the write goes to
+        -- the console, as a failed action's does: it is not the work's to
+        -- fail, which would leave the component's queue of handlers open.)
+        --
+        -- A component that has closed runs no action, and its field makes
+        -- no write: a component taken out of the page leaves its nodes'
+        -- machines as they were, and a write would land on a node no
+        -- longer shown. Its action is abandoned, which counts it out all
+        -- the same, whether the component closed before the action or
+        -- during it.
         --
         -- The work is queued on the loop, and kept in the component's
         -- queue of handlers while a render transaction is under way; it
         -- runs unless the tree is disposed of first, and then the element
         -- goes with it, so no count is left that matters.
-        Input.FieldAction release act -> enterCallback tree.loop $ runHandler var $ do
-          release.started
-          launchAction var act `finally` do
-            tryAny release.putBack >>= \case
-              Left e -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
-              Right () -> pass
+        Input.FieldAction release act -> enterCallback tree.loop $ runHandler var $ mask $ \restore -> do
+          let alive = readIORef var >>= \d -> (== Alive) <$> readIORef d.life
+              end =
+                alive >>= \case
+                  False -> release.abandon
+                  True ->
+                    tryAny release.putBack >>= \case
+                      Left e -> hPutStrLn stderr ("Halogen: putting back a field's value failed: " <> show e :: Text)
+                      Right () -> pass
+          alive >>= \case
+            False -> release.abandon
+            True -> do
+              release.started
+              restore (launchAction var act) `onException` end
+              end
       childHandler :: act -> IO ()
       childHandler act = queueOrRun ds.pendingQueries (runHandler var (launchAction var act))
   (rendering, children, gone) <-

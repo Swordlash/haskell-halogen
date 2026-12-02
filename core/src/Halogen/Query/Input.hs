@@ -17,7 +17,8 @@ data Input msg
     -- leave the field's @value@ alone, so that they do not take what the
     -- reader typed off the field. The driver calls 'FieldRelease''s
     -- @started@ just before the action runs, and its @putBack@ once the
-    -- action's synchronous part has run. "Halogen.VDom.Driver" makes these
+    -- action's synchronous part has run, or only its @abandon@ when the
+    -- component has closed. "Halogen.VDom.Driver" makes these
     -- from an 'Action'; a renderer of its own that never makes one need
     -- not handle it.
     FieldAction FieldRelease msg
@@ -31,7 +32,8 @@ data Input msg
   deriving (Functor)
 
 -- | The calls a 'FieldAction' carries to the driver. Each counts once,
--- however often it is called, and @putBack@ only after @started@.
+-- however often it is called, @putBack@ only after @started@, and none
+-- after @abandon@.
 data FieldRelease = FieldRelease
   { started :: IO ()
   -- ^ Ends the field's wait for this action: its renders write its
@@ -43,4 +45,8 @@ data FieldRelease = FieldRelease
   -- @value@ is written as the last render had it, if a render skipped the
   -- write while an action waited, no render has made it since, and none
   -- of the field's actions still waits.
+  , abandon :: IO ()
+  -- ^ Ends the action's part in the hold without writing, whether it
+  -- waited or ran: for an action whose component has closed, whose field
+  -- may no longer be in the page.
   }

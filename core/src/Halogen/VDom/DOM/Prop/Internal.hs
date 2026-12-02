@@ -5,6 +5,41 @@
 -- | The properties of an element and the machine that keeps them applied:
 -- what "Halogen.VDom.DOM.Prop" exports, and 'buildPropWith', which only
 -- the library's own renderer ("Halogen.VDom.Driver") calls.
+--
+-- A form field (an @input@, a @textarea@, a @select@) that renders
+-- @value@ holds it while an action of its own listeners waits to start
+-- (see 'diffProp'). What that takes, who keeps it, and what ends it:
+--
+-- +--------------------+--------------------------+-------------------------------------------------+
+-- | What               | Kept by, for how long    | Changed by                                      |
+-- +====================+==========================+=================================================+
+-- | the count of held  | the backend, on the      | one up when a listener raises an action; one    |
+-- | actions            | element, as long as the  | down when that action leaves 'Waiting' (it      |
+-- |                    | element                  | starts, or is abandoned)                        |
+-- +--------------------+--------------------------+-------------------------------------------------+
+-- | an action's        | its 'FieldRelease', as   | 'Waiting' at the raise; 'Running' at @started@; |
+-- | 'Phase'            | long as the action       | 'Done' at @putBack@, or at @abandon@ from       |
+-- |                    |                          | either                                          |
+-- +--------------------+--------------------------+-------------------------------------------------+
+-- | the field's        | 'ValueHold', as long as  | one up at @started@, one down when a running    |
+-- | running actions    | the element              | action is done                                  |
+-- +--------------------+--------------------------+-------------------------------------------------+
+-- | the owed write     | 'ValueHold', as long as  | set by a patch the count held; cleared by a     |
+-- |                    | the element              | patch that writes or finds the value; made by   |
+-- |                    |                          | the outermost @putBack@; dropped when @value@   |
+-- |                    |                          | is no longer rendered and when the element's    |
+-- |                    |                          | machine halts                                   |
+-- +--------------------+--------------------------+-------------------------------------------------+
+--
+-- The driver (@renderPass@ in "Halogen.IO.Driver.Mount") calls @started@
+-- and installs what ends the action under one mask, so the kill of the
+-- loop's thread cannot come between them. It ends the action with
+-- @putBack@, or with @abandon@ once the component has closed: a component
+-- taken out of the page leaves its nodes' machines unhalted, and a write
+-- to them would land on a node no longer shown. The listener abandons the
+-- action if its handler throws. So every action leaves 'Waiting' and
+-- 'Running' once, and the count and the running actions come back down,
+-- whichever way the action ends.
 module Halogen.VDom.DOM.Prop.Internal
   ( Prop (..)
   , ElemRef (..)
@@ -59,14 +94,17 @@ data PropState m a = PropState
 -- | Whether an element holds its @value@ while an action of its listeners
 -- waits to start.
 data HoldCell
-  = -- | It renders no @value@, or the renderer gave no 'Holding', or its
-    -- hold has ended.
+  = -- | It has not rendered @value@ yet, or the renderer gave no
+    -- 'Holding'.
     NoHold
   | -- | It renders @value@ but is not a form field (a @button@, say): its
     -- @value@ is written as before, and its listeners hold nothing. Kept so
     -- that the element's name is read once.
     NotAField
-  | -- | A form field that renders @value@.
+  | -- | A form field that has rendered @value@. Kept for as long as the
+    -- element, even while it renders no @value@: an action raised before
+    -- @value@ was dropped and rendered again is released into the same
+    -- 'ValueHold' as the write it held.
     Held ValueHold
 
 -- | How the library's renderer ("Halogen.VDom.Driver") has an element
@@ -78,18 +116,19 @@ data Holding m a = Holding
   -- of @value@ a patch skipped, for the element's count of held actions,
   -- and for a listener's handler, which runs in 'IO' so that the count is
   -- released whichever way it ends.
-  , wrap :: IO () -> IO () -> a -> Maybe a
+  , wrap :: IO () -> IO () -> IO () -> a -> Maybe a
   -- ^ The message that carries a listener's message to the driver with
-  -- the two calls the driver makes: the first just before the action
-  -- starts, the second once its synchronous part has run
-  -- ('Halogen.Query.Input.FieldAction'). 'Nothing' for a message that is
-  -- not an action, which is handed on as it is and holds nothing.
+  -- the three calls the driver makes: the first just before the action
+  -- starts, the second once its synchronous part has run, the third
+  -- instead of both when the action will not run or its component has
+  -- closed ('Halogen.Query.Input.FieldAction'). 'Nothing' for a message
+  -- that is not an action, which is handed on as it is and holds nothing.
   }
 
 -- | What a form field keeps while it renders @value@, besides the count of
 -- held actions, which the backend keeps with the element
 -- ('countHeldActions', see 'diffProp'). Made when the element first
--- renders @value@, and dropped when it stops or the element goes.
+-- renders @value@, and kept as long as the element.
 data ValueHold = ValueHold
   { owed :: IORef (Maybe (IO Bool))
   -- ^ The write of @value@ a patch skipped while actions were held, if no
@@ -109,7 +148,7 @@ data ValueHold = ValueHold
   }
 
 -- | Where one action of a form field's listener is: waiting to start,
--- running its synchronous part, or done with both.
+-- running its synchronous part, or done (run, or abandoned).
 data Phase = Waiting | Running | Done
   deriving (Eq)
 
@@ -177,7 +216,7 @@ buildPropWith holding emit el = renderProp
     -- An element that goes owes nothing any more: a write of its @value@
     -- still owed would be made to a node no longer in the page.
     haltProp state = do
-      liftIO (endHold state.hold)
+      liftIO (dropOwed state.hold)
       case M.lookup "ref" state.props of
         Just (Ref f) ->
           mbEmit (f (Removed el))
@@ -211,10 +250,11 @@ buildPropWith holding emit el = renderProp
     -- counted out by the driver's @started@, just before it runs. Its
     -- 'Phase' makes each of the driver's calls count once, in order.
     --
-    -- The handler runs in 'IO', and if it throws, the action is settled
-    -- from whatever phase it reached, with no write: the exception means
-    -- the driver may not have the message, and then nobody would end the
-    -- wait. The write is left to the next render or action, since this
+    -- @abandon@ settles the action from whatever phase it reached, with no
+    -- write: the driver calls it for an action whose component has
+    -- closed, and the listener when its handler throws, since the driver
+    -- may then not have the message and nobody would end the wait. A write
+    -- still owed is left to the next render or action; the listener's
     -- thread may not be the loop's, and only the loop touches 'owed'.
     raiseHeld :: Holding m a -> ValueHold -> a -> IO ()
     raiseHeld h hold msg = mask $ \restore -> do
@@ -230,16 +270,16 @@ buildPropWith holding emit el = renderProp
             when moved $ do
               outermost <- atomicModifyIORef' hold.running (\n -> (n - 1, n == 1))
               when outermost (makeOwed hold)
-          settle =
+          abandon =
             atomicModifyIORef' at (Done,) >>= \case
               Waiting -> runIn h (countHeldActions (-1) el)
               Running -> atomicModifyIORef' hold.running (\n -> (n - 1, ()))
               Done -> pass
-      case h.wrap started putBack msg of
+      case h.wrap started putBack abandon msg of
         Nothing -> restore (runIn h (emit msg))
         Just carried -> do
           runIn h (countHeldActions 1 el)
-          restore (runIn h (emit carried)) `onException` settle
+          restore (runIn h (emit carried)) `onException` abandon
 
     -- The write of @value@ a patch skipped, if no patch has made it since.
     -- The backend makes it in one step with the check of the count: if
@@ -440,11 +480,11 @@ buildPropWith holding emit el = renderProp
         Attribute ns attr _ ->
           removeAttribute ns attr el
         Property prop@(PropName name) _ -> do
-          -- A @value@ no longer rendered is owed to nobody, and the
-          -- element's listeners hold nothing any more. An action still
-          -- waiting is counted out of the element when it starts, as
-          -- before.
-          when (name == "value") $ liftIO (endHold hold)
+          -- A @value@ no longer rendered is owed to nobody. The rest of the
+          -- hold stays with the element: an action still waiting is
+          -- counted out when it starts, and a @value@ rendered again
+          -- before that is held, and owed, in the same 'ValueHold'.
+          when (name == "value") $ liftIO (dropOwed hold)
           removeProperty prop el
         Handler evty@(DOM.EventType ty) _ _ -> do
           handler <- (M.! ty) <$> readMutVar prevEvents
@@ -463,11 +503,10 @@ atomicModifyMutVar'_ ref f = atomicModifyMutVar' ref ((,()) . f)
 runIn :: Holding m a -> m x -> IO x
 runIn Holding {run} = run
 
--- | End an element's hold on its @value@: nothing is owed any more, and
--- its listeners hold nothing. For a @value@ the element no longer renders,
--- and for an element that goes.
-endHold :: IORef HoldCell -> IO ()
-endHold cell =
+-- | Forget a write of an element's @value@ that a patch skipped: for a
+-- @value@ the element no longer renders, and for an element that goes.
+dropOwed :: IORef HoldCell -> IO ()
+dropOwed cell =
   readIORef cell >>= \case
-    Held hold -> writeIORef hold.owed Nothing >> writeIORef cell NoHold
+    Held hold -> writeIORef hold.owed Nothing
     _ -> pass

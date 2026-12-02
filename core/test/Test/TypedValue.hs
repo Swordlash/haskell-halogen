@@ -48,10 +48,10 @@ import Data.Foldable (traverse_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Control.Monad (when)
 import Data.Map.Strict qualified as M
-import Data.Row (Empty)
+import Data.Row (Empty, type (.==))
 import Data.Text (Text)
 import Data.Text qualified as Text
-import Data.Void (Void)
+import Data.Void (Void, absurd)
 import Halogen qualified as H
 import Halogen.HTML qualified as HH
 import Halogen.HTML.Events qualified as HE
@@ -300,6 +300,28 @@ spec = describe "a controlled text field" $ do
       T.textOf view ".text" `shouldReturn` "a"
     putMVar never ()
 
+  it "makes a write held while value was dropped and rendered again, once the waiting action has run" $ do
+    gates <- newGates
+    seen <- newIORef []
+    T.withView id (probe gates seen ReAdds) () $ \view -> do
+      typeAtEnd view "a"
+      typeAtEnd view "b"
+      -- While the key the component ignores waits, a render drops the
+      -- field's value and another renders it again, with a new text.
+      raced view gates (T.press view ".field" "Shift") (pure ())
+      fieldValue view `shouldReturn` "set"
+
+  it "makes no write to the field of a component taken out of the page while the field's action waited" $ do
+    gates <- newGates
+    T.withView id (outer gates) () $ \view -> do
+      typeAtEnd view "a"
+      typeAtEnd view "b"
+      field <- T.element view ".field"
+      raced view gates (typeAtEnd view "X") (pure ())
+      (null <$> T.find view ".field") `shouldReturn` True
+      -- The node is out of the page, holding what the reader typed.
+      T.property "value" field `shouldReturn` Just (T.ScalarText "abX")
+
   describe "what a listener hands the driver" $ do
     it "is an Action for an element that renders no value, and carries the field's calls for one that does" $ do
       seen <- newIORef []
@@ -371,11 +393,13 @@ spec = describe "a controlled text field" $ do
         rerender "a"
         valueOf container `shouldReturn` "abc"
 
--- | The state of 'probe': the field's text, whether the field is shown, a
--- button's value, and the refs of the field and the button.
+-- | The state of 'probe': the field's text, whether the field is shown,
+-- whether it renders its @value@, a button's value, and the refs of the
+-- field and the button.
 data Probe = Probe
   { typed :: Text
   , shown :: Bool
+  , controlled :: Bool
   , label :: Text
   , fieldRef :: H.RefLabel
   , buttonRef :: H.RefLabel
@@ -395,6 +419,9 @@ data Editing
   | -- | Keeps it, but an edit with a K fills the first variable and waits
     -- on the second, on the loop.
     EditBlocks (MVar ()) (MVar ())
+  | -- | Keeps it; and 'Hold' renders the field without its @value@, then
+    -- with the text @set@, in place of setting the label.
+    ReAdds
 
 -- | A field, and a button whose @value@ is the state's label. 'Hold' (the
 -- @.bump@ button) holds the loop as 'Bump' does, and sets the label to
@@ -406,7 +433,7 @@ probe gates seen editing =
     ( \() -> do
         fieldRef <- H.newRefLabel "field"
         buttonRef <- H.newRefLabel "button"
-        pure Probe {typed = "", shown = True, label = "old", fieldRef, buttonRef}
+        pure Probe {typed = "", shown = True, controlled = True, label = "old", fieldRef, buttonRef}
     )
     render
     [H.onAction act]
@@ -414,7 +441,7 @@ probe gates seen editing =
     render :: Probe -> H.ComponentHTML ProbeAction Empty m
     render s =
       HH.div_
-        $ [ HH.input [HP.class_ (HH.ClassName "field"), HP.ref s.fieldRef, HP.value s.typed, HE.onValueInput Edited, HE.onKeyDown (const Ignored)]
+        $ [ HH.input ([HP.class_ (HH.ClassName "field"), HP.ref s.fieldRef, HE.onValueInput Edited, HE.onKeyDown (const Ignored)] <> [HP.value s.typed | s.controlled])
           | s.shown
           ]
         <> [ HH.span [HP.class_ (HH.ClassName "text")] [HH.text s.typed]
@@ -442,12 +469,63 @@ probe gates seen editing =
         EditBlocks entered never
           | Text.any (== 'K') t -> H.sync (liftIO (putMVar entered () >> takeMVar never))
           | otherwise -> modify (\s -> s {typed = t})
+        ReAdds -> modify (\s -> s {typed = t})
       Ignored -> pure ()
       Pushed -> gets (.buttonRef) >>= note
       Hold -> do
         H.sync (liftIO (putMVar gates.holding () >> takeMVar gates.goOn))
-        modify (\s -> s {label = "new"})
+        case editing of
+          ReAdds -> do
+            modify (\s -> s {controlled = False})
+            modify (\s -> s {controlled = True, typed = "set"})
+          _ -> modify (\s -> s {label = "new"})
         H.sync (liftIO (putMVar gates.rendered () >> takeMVar gates.finish))
+
+-- | The state of 'inner': its field's text, and a label from its input.
+data Inner = Inner {innerText :: Text, given :: Text}
+
+data InnerAction = InnerEdited Text
+
+-- | A field whose text is the component's, and a label its parent gives.
+inner :: forall m. (MonadUnliftIO m) => H.Component H.VoidF Text Void m
+inner =
+  H.component
+    (\l -> pure Inner {innerText = "", given = l})
+    render
+    [ H.onAction (\(InnerEdited t) -> modify (\s -> s {innerText = t}))
+    , H.onReceive (\l -> modify (\s -> s {given = l}))
+    ]
+  where
+    render :: Inner -> H.ComponentHTML InnerAction Empty m
+    render s =
+      HH.div_
+        [ HH.input [HP.class_ (HH.ClassName "field"), HP.value s.innerText, HE.onValueInput InnerEdited]
+        , HH.span [HP.class_ (HH.ClassName "label")] [HH.text s.given]
+        ]
+
+-- | Whether 'outer' shows 'inner', and the label it gives it.
+data Outer = Outer {showInner :: Bool, toInner :: Text}
+
+-- | 'inner', under a button that holds the loop as 'Bump' does: it gives
+-- 'inner' a new label, which renders it, and then takes it out of the
+-- page.
+outer :: forall m. (MonadUnliftIO m) => Gates -> H.Component H.VoidF () Void m
+outer gates =
+  H.component
+    (\() -> pure Outer {showInner = True, toInner = "old"})
+    render
+    [H.onAction act]
+  where
+    render :: Outer -> H.ComponentHTML () ("inner" .== H.Slot H.VoidF Void ()) m
+    render s =
+      HH.div_
+        $ [HH.slot "inner" () inner s.toInner absurd | s.showInner]
+        <> [HH.button [HP.class_ (HH.ClassName "bump"), HE.onClick (const ())] [HH.text "bump"]]
+    act () = do
+      H.sync (liftIO (putMVar gates.holding () >> takeMVar gates.goOn))
+      modify (\s -> s {toInner = "new"})
+      modify (\s -> s {showInner = False})
+      H.sync (liftIO (putMVar gates.rendered () >> takeMVar gates.finish))
 
 -- | The actions of 'listeners'.
 data Listened = Clicked | Entered Text

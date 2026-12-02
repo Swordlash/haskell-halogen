@@ -33,8 +33,10 @@ skipped the field) is made then, so that a value the program set in
 between still reaches the field. An action that dispatches an event on
 its own field (from an `H.sync`) runs that event's action inside it; the
 write is made only once the outer action has run, so it cannot put the
-old text back before the outer action stores the edit. A field that goes
-owes no write. Only `value` is held, and only on an `input`, a
+old text back before the outer action stores the edit. A field that goes,
+or whose component has closed, owes no write. A `value` dropped and
+rendered again while an action waits is held, and written once that
+action has run, as if it had stayed. Only `value` is held, and only on an `input`, a
 `<textarea>` or a `<select>`: any other element's `value` (a `<button>`'s)
 is written at every render as before, and `checked` and `selectedIndex`
 are too. An element that is not such a field holds nothing: its
@@ -43,7 +45,8 @@ the element's machine makes. Components are written as before.
 
 `Halogen.Query.Input.Input` has a new constructor, `FieldAction`, with
 `FieldRelease`: an action of a form field that renders `value`, carrying
-the calls the driver makes before and after it. `Halogen.VDom.Driver`
+the calls the driver makes before and after it (`started`, `putBack`),
+or instead of both when the component has closed (`abandon`). `Halogen.VDom.Driver`
 makes it, and the driver handles it; a renderer of one's own that never
 makes one, and code that only builds `Input`s, need not change. A match
 on `Input` without a wildcard now needs a case for it.
@@ -51,7 +54,8 @@ on `Input` without a wildcard now needs a case for it.
 `MonadAttributes` has two new methods, `countHeldActions` and
 `setValueUnlessHeld`: each element's count of actions waiting to start
 is kept by the backend, which checks it and writes `value` in one step,
-so that no key typed between a check and a write is written over. In a
+so that no key typed between a check and a write is written over. It
+answers `False` only when the count held the value. In a
 browser the count is kept in JavaScript and the step is one call. The
 in-memory DOM keeps it on the node (`NativeNode` has a new field,
 `heldActions`), and `setMirroredValue` is its step, for a backend that

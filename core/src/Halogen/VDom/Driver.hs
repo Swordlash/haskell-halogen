@@ -129,9 +129,9 @@ mkSpec adoption runner handler renderChildRef collecting document =
 
     -- An action of an element that renders @value@ goes to the driver with
     -- the element's calls ('FieldAction'); a ref's update holds nothing.
-    carry :: IO () -> IO () -> Input action -> Maybe (Input action)
-    carry started putBack = \case
-      Action act -> Just (FieldAction FieldRelease {started, putBack} act)
+    carry :: IO () -> IO () -> IO () -> Input action -> Maybe (Input action)
+    carry started putBack abandon = \case
+      Action act -> Just (FieldAction FieldRelease {started, putBack, abandon} act)
       _ -> Nothing
 
     render :: Spec m action slots -> V.Machine m (ComponentSlot slots m action) DOM.Node
