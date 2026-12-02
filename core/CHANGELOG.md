@@ -7,8 +7,9 @@ types text into first with the value the program rendered last, as
 purescript-halogen-vdom does, and no longer only with what the element
 holds. Such a field is a `textarea`, or an `input` of type `text`,
 `search`, `url`, `tel`, `email`, `password` or `number`, or of no type or
-one the browser does not know (`Halogen.VDom.DOM.Monad.Class.typesText`
-and `textInputTypes`, both new). An unchanged value is not written; a
+one the browser does not know (`TextField` of
+`Halogen.VDom.DOM.Monad.Class.valueKind`, new with `ValueKind`, `Written`
+and `textInputTypes`). An unchanged value is not written; a
 changed one is written unless the element already holds it. Before, a
 render of a state that had not yet seen the reader's key (its action
 queued behind other work) wrote the old text over what the reader typed:
@@ -42,10 +43,13 @@ of a state that has not seen the reader's choice yet can put the old
 choice back for a moment while the page is busy. The choice is not lost:
 the event's value is read at the dispatch, and the action's render sets it
 again. Whether an element is a text field is decided once, at the first
-patch that renders a `value`, from its tag (without regard to ASCII case
-for HTML) and the `type` the props render then; a later change of `type`
-is not followed, and an element in another namespace is never a text
-field.
+patch that renders a `value`, from its tag and the `type` the props render
+then, as a property named `type` or an attribute with no namespace named
+`type` in any case. For HTML the tag, the attribute's name and the type
+are compared without regard to ASCII case, as the browser compares them;
+a property's name is compared exactly, as JavaScript does. A later change
+of `type` is not followed, and an element in another namespace is never a
+text field.
 
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when

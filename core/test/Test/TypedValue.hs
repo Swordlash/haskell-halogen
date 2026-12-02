@@ -52,12 +52,12 @@ import Halogen.HTML qualified as HH
 import Halogen.HTML.Events qualified as HE
 import Halogen.HTML.Properties qualified as HP
 import Halogen.Test.Native qualified as T
-import Halogen.VDom.DOM.Monad (MemDOM, MonadAttributes (..), MonadDOM (..), PropScalar (..), propScalar, runMemDOM)
+import Halogen.VDom.DOM.Monad (MemDOM, MonadAttributes (..), MonadDOM (..), PropScalar (..), ValueKind (..), Written (..), propScalar, runMemDOM, textInputTypes, valueKind)
 import Halogen.VDom.DOM.Monad.Native qualified as N
 import Halogen.VDom.DOM.Prop (Prop (..), PropValue (..), buildProp)
 import Halogen.VDom.Machine qualified as M
 import Halogen.VDom.Types (ElemName (..), Namespace (..))
-import Test.Hspec (Spec, describe, it, shouldReturn)
+import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn)
 import Web.DOM.Internal.Types (Element)
 import Web.HTML.Common (AttrName (..), PropName (..))
 
@@ -256,6 +256,11 @@ spec = describe "a controlled text field" $ do
       readIORef writes `shouldReturn` [("value", ScalarText "ab"), ("value", ScalarText "abc")]
       valueOf el `shouldReturn` Just (ScalarText "abc")
 
+  describe "the kind of an element's value" $
+    for_ valueKinds $ \(what, ns, tag, written, kind) ->
+      it (what <> " is a " <> show kind) $
+        valueKind ns (ElemName tag) written `shouldBe` kind
+
   -- Which elements the rule covers: a field the reader types text into
   -- keeps what it holds through a render of an unchanged value; any other
   -- element has its rendered value put back, since the page moves it
@@ -293,6 +298,8 @@ textFields =
   , ("an input of a type the browser does not know", Nothing, "input", [typeProp "no-such-type"])
   , ("an INPUT", Nothing, "INPUT", [])
   , ("an input in the XHTML namespace", Just (Namespace "http://www.w3.org/1999/xhtml"), "input", [])
+  , ("an input with a property named TYPE, which is not its type", Nothing, "input", [Property (PropName "TYPE") (TxtProp "range")])
+  , ("an input with a type attribute in a namespace, which is not its type", Nothing, "input", [Attribute (Just (Namespace "urn:x")) (AttrName "type") "range"])
   , ("a textarea", Nothing, "textarea", [])
   ]
 
@@ -302,6 +309,8 @@ otherElements =
   [ ("a select", Nothing, "select", [])
   , ("a SELECT", Nothing, "SELECT", [])
   , ("an input of type range", Nothing, "input", [typeProp "range"])
+  , ("an input whose TYPE attribute is Range", Nothing, "input", [Attribute Nothing (AttrName "TYPE") "Range"])
+  , ("an option", Nothing, "option", [])
   , ("an input of type file", Nothing, "input", [typeProp "file"])
   , ("an input of type checkbox", Nothing, "input", [typeProp "checkbox"])
   , ("an input of type date", Nothing, "input", [typeProp "date"])
@@ -309,6 +318,35 @@ otherElements =
   , ("a button", Nothing, "button", [])
   , ("a textarea in another namespace", Just (Namespace "http://www.w3.org/2000/svg"), "textarea", [])
   ]
+
+-- | Every input 'valueKind' takes, and the kind it gives: the namespace,
+-- the tag, and what the element is written with.
+valueKinds :: [(String, Maybe Namespace, Text, [Written], ValueKind)]
+valueKinds =
+  [ ("a textarea", Nothing, "textarea", [], TextField)
+  , ("a TEXTAREA", Nothing, "TEXTAREA", [], TextField)
+  , ("an input of no type", Nothing, "input", [], TextField)
+  , ("an Input", Nothing, "Input", [], TextField)
+  , ("an input in the XHTML namespace", Just xhtml, "input", [], TextField)
+  , ("an input of a type the browser does not know", Nothing, "input", [WrittenProperty "type" "no-such-type"], TextField)
+  , ("an input whose property TYPE is range (not its type)", Nothing, "input", [WrittenProperty "TYPE" "range"], TextField)
+  , ("a select", Nothing, "select", [], LiveValue)
+  , ("a SELECT", Nothing, "SELECT", [], LiveValue)
+  , ("an input whose attribute TYPE is RANGE", Nothing, "input", [WrittenAttribute "TYPE" "RANGE"], LiveValue)
+  , ("an input whose attribute Type is file", Nothing, "input", [WrittenAttribute "Type" "file"], LiveValue)
+  , ("an input whose last type wins: text, then date", Nothing, "input", [WrittenAttribute "type" "text", WrittenProperty "type" "date"], LiveValue)
+  , ("an input whose last type wins: date, then text", Nothing, "input", [WrittenProperty "type" "date", WrittenAttribute "type" "text"], TextField)
+  , ("an option", Nothing, "option", [], PlainValue)
+  , ("a button", Nothing, "button", [], PlainValue)
+  , ("an input of type checkbox", Nothing, "input", [WrittenProperty "type" "checkbox"], PlainValue)
+  , ("an input of type HIDDEN", Nothing, "input", [WrittenProperty "type" "HIDDEN"], PlainValue)
+  , ("an input of type submit", Nothing, "input", [WrittenAttribute "type" "submit"], PlainValue)
+  , ("a textarea in the SVG namespace", Just (Namespace "http://www.w3.org/2000/svg"), "textarea", [], PlainValue)
+  , ("a select in the MathML namespace", Just (Namespace "http://www.w3.org/1998/Math/MathML"), "select", [], PlainValue)
+  ]
+  <> [("an input of type " <> Text.unpack t, Nothing, "input", [WrittenProperty "type" t], TextField) | t <- textInputTypes]
+  where
+    xhtml = Namespace "http://www.w3.org/1999/xhtml"
 
 typeProp :: Text -> Prop ()
 typeProp t = Property (PropName "type") (TxtProp t)

@@ -218,6 +218,29 @@ spec = describe "a session" $ do
     [v | SetProperty n "value" v <- patch, n == choice] `shouldBe` [ScalarText "b"]
     Session.dispose session
 
+  it "sends a select's own value once per render, and nothing for its options' values" $ do
+    (session, wire, ops, _) <- mounted picking
+    select <- required "select" (elementWithId ops "pick")
+    button <- required "button" (elementWithId ops "again")
+    listener <- required "listener" (listenerOn ops button "click")
+    for_ [1 :: Int, 2] $ \_ -> do
+      Session.receive session (clickOn listener button)
+      patch <- nextOps wire
+      -- The select's value is a live one: sent with every render. The
+      -- options' values reflect what was written, which the mirror holds.
+      [(n, v) | SetProperty n "value" v <- patch] `shouldBe` [(select, ScalarText "b")]
+    Session.dispose session
+
+  for_ ["type", "TYPE"] $ \attr -> it ("sends the value of an input whose " <> toS attr <> " attribute makes it a range on every render") $ do
+    (session, wire, ops, _) <- mounted (ranging attr)
+    range <- required "input" (elementWithId ops "range")
+    button <- required "button" (elementWithId ops "again")
+    listener <- required "listener" (listenerOn ops button "click")
+    Session.receive session (clickOn listener button)
+    patch <- nextOps wire
+    [v | SetProperty n "value" v <- patch, n == range] `shouldBe` [ScalarText "80"]
+    Session.dispose session
+
   it "gives a click's handler where the click was" $ do
     (session, wire, ops, _) <- mounted pointing
     button <- required "button" (elementWithId ops "point")

@@ -53,7 +53,7 @@ data PropState m a = PropState
   , props :: Map Text (Prop a)
   , textField :: Maybe Bool
   -- ^ Whether the element is a field the reader types text into
-  -- ('typesText'; see 'diffProp' for why that matters to its @value@). It
+  -- ('valueKind'; see 'diffProp' for why that matters to its @value@). It
   -- is asked once, at the first patch that renders a @value@, so that an
   -- element without one never pays for the question; 'Nothing' until then.
   -- A later change of the element's @type@ is not followed.
@@ -118,22 +118,22 @@ buildProp emit el = renderProp
       Property (PropName "value") _ -> True
       _ -> False
 
-    -- Whether the element is a field the reader types text into, by its
-    -- namespace and tag as the backend gives them (the browser's
-    -- @namespaceURI@ and @localName@, the tag the in-memory DOM or remote's
-    -- mirror made it with) and the @type@ the props render, as a property
-    -- or an attribute. The type is read from the props rather than the
+    -- Whether the element is a field the reader types text into
+    -- ('valueKind'), by its namespace and tag as the backend gives them
+    -- (the browser's @namespaceURI@ and @localName@, the tag the in-memory
+    -- DOM or remote's mirror made it with) and the props it renders, which
+    -- give its @type@. The type is read from the props rather than the
     -- element so that every backend answers alike: the in-memory DOM and
     -- remote's mirror hold only what was written to them.
     isTextField :: [Prop a] -> m Bool
     isTextField ps =
       elementToNode el >>= nodeKind <&> \case
-        ElementKind ns name -> typesText ns name (lastMay (mapMaybe renderedType ps))
+        ElementKind ns name -> valueKind ns name (mapMaybe written ps) == TextField
         _ -> False
 
-    renderedType = \case
-      Property (PropName "type") v | ScalarText t <- propScalar v -> Just t
-      Attribute Nothing (AttrName "type") t -> Just t
+    written = \case
+      Property (PropName n) v | ScalarText t <- propScalar v -> Just (WrittenProperty n t)
+      Attribute Nothing (AttrName n) t -> Just (WrittenAttribute n t)
       _ -> Nothing
 
     haltProp state = do
@@ -226,7 +226,7 @@ buildProp emit el = renderProp
         -- chosen. The rendered value is written when the element holds
         -- another.
         --
-        -- A field the reader types text into ('typesText': a @textarea@,
+        -- A field the reader types text into ('valueKind': a @textarea@,
         -- an @input@ of a text type) is the exception, and follows the
         -- first rule, as purescript-halogen-vdom's every @value@ does, with
         -- one more check. The action that puts the reader's edit in the

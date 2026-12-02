@@ -14,6 +14,8 @@ module Test.Components
   , refusingNamed
   , choosing
   , choosingNamed
+  , picking
+  , ranging
   , guardedForm
   , pointing
   , linking
@@ -200,6 +202,42 @@ choosingNamed tag =
       HH.div_
         [ HH.element @I.HTMLselect (HH.ElemName tag) [HP.id "choice", HP.value "b"] [HH.option_ [HH.text o] | o <- options]
         , HH.button [HP.id "reorder", HE.onClick (const ["a", "c", "b"])] [HH.text "reorder"]
+        ]
+
+-- | A select that renders the value @b@ over three options that carry
+-- values of their own, and a button that renders it all again with
+-- nothing of it changed.
+picking :: forall m. (Monad m) => H.Component H.VoidF () Void m
+picking =
+  H.component
+    (\() -> pure (0 :: Int))
+    render
+    [H.onAction (\() -> modify (+ 1))]
+  where
+    render :: Int -> H.ComponentHTML () Empty m
+    render n =
+      HH.div_
+        [ HH.select [HP.id "pick", HP.value "b"] [HH.option [HP.value o] [HH.text o] | o <- ["a", "b", "c"]]
+        , HH.button [HP.id "again", HE.onClick (const ())] [HH.text "again"]
+        , HH.p [HP.id "renders"] [HH.text (show n)]
+        ]
+
+-- | An input whose type is given as an attribute of the name given (the
+-- browser takes it without regard to case), rendered with the value @80@,
+-- and a button that renders it again unchanged.
+ranging :: forall m. (Monad m) => Text -> H.Component H.VoidF () Void m
+ranging attr =
+  H.component
+    (\() -> pure (0 :: Int))
+    render
+    [H.onAction (\() -> modify (+ 1))]
+  where
+    render :: Int -> H.ComponentHTML () Empty m
+    render n =
+      HH.div_
+        [ HH.input [HP.id "range", HP.attr (HH.AttrName attr) "range", HP.value "80"]
+        , HH.button [HP.id "again", HE.onClick (const ())] [HH.text "again"]
+        , HH.p [HP.id "renders"] [HH.text (show n)]
         ]
 
 -- | A form whose submission the component counts, which the page must not
