@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Changed behaviour: a patch compares a field's `value` (an `input`, a
-`textarea`, a `select`) first with the value the program rendered last, as
+Changed behaviour: a patch compares the `value` of an `input` or a
+`textarea` first with the value the program rendered last, as
 purescript-halogen-vdom does, and no longer only with what the element
 holds. An unchanged value is not written; a changed one is written unless
 the element already holds it. Before, a render of a state that had not yet
@@ -28,6 +28,17 @@ text read at the key's dispatch and writes it over the program's. The other
 is the action of an earlier key when a second key came before it ran: it
 writes the first key's text, and the second key's action writes its own
 text again.
+
+A `select` is the exception: its rendered `value` is still compared with
+the element on every patch. What a select shows depends on its options,
+which the program renders too: options reordered or replaced under the
+same rendered value leave the browser's choice on whichever option element
+stays selected, and only that comparison puts the rendered choice back. A
+select has no caret to lose. The price: a render of a state that has not
+seen the reader's choice yet can put the old choice back for a moment while
+the page is busy. The choice is not lost: the event's value is read at the
+dispatch, and the action's render sets it again. Whether an element is a
+`select` is asked once, at the first patch that renders a `value`.
 
 Fixed: on wasm, `onValueInput`, `onValueChange`, `onInputValueChange`,
 `onChecked` and `onSelectedIndexChange` read the element's property when

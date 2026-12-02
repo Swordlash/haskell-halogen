@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-Changed behaviour, with core's: the session sends a field's `value` only
-when the value the component renders differs from the one it rendered
-last, and then only when the mirror of the page does not hold it already.
+Changed behaviour, with core's: the session sends the `value` of an
+`input` or a `textarea` only when the value the component renders differs
+from the one it rendered last, and then only when the mirror of the page
+does not hold it already. A `select`'s `value` is sent on every render:
+its options can change what the page's select shows with no event the
+session hears, so the mirror cannot tell, and the client writes it only
+when the page's select holds another.
 A render of a state that has not seen a key the reader typed no longer
 sends the old text. An edit the component turns down while rendering the
 same value is no longer put back on the page. Over the wire the component

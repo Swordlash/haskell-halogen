@@ -33,7 +33,7 @@ spec = xdescribe "a controlled text field" $ pure ()
 #else
 
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Exception (finally)
 import Control.Monad (void)
 import Control.Monad.IO.Class (MonadIO, liftIO)
@@ -137,17 +137,23 @@ typeAtEnd view c = do
 -- loop, the reader does @before@ in the field, whose action is queued
 -- behind 'Bump'. 'Bump' renders its state, which has not seen that, and
 -- holds the loop again, while the test does @after@. Then everything runs.
+--
+-- Both of Bump's gates are opened when this ends, however it ends. Bump
+-- holds the tree's loop while it waits on a gate, so a @before@ or @after@
+-- that throws would otherwise leave the loop held, and the view's disposal
+-- would wait for it instead of reporting the failure.
 raced :: T.View q i o -> Gates -> IO () -> IO () -> IO ()
 raced view gates before after = do
   let wait gate = T.within (("the test waited for Bump; the view: " <>) <$> T.html view) (takeMVar gate)
+      letBumpGo = void (tryPutMVar gates.goOn ()) >> void (tryPutMVar gates.finish ())
   clicked <- newEmptyMVar
   void (forkIO (T.click view ".bump" `finally` putMVar clicked ()))
-  wait gates.holding
-  before
-  putMVar gates.goOn ()
-  wait gates.rendered
-  after
-  putMVar gates.finish ()
+  flip finally letBumpGo $ do
+    wait gates.holding
+    before
+    putMVar gates.goOn ()
+    wait gates.rendered
+    after
   wait clicked
   T.settle view
 
@@ -224,14 +230,14 @@ spec = describe "a controlled text field" $ do
 
   describe "a patch of value, write by write" $ do
     it "writes nothing while the rendered value is unchanged, whatever the element holds" $ do
-      (el, writes, steps) <- propMachine "a"
+      (el, writes, steps) <- propMachine "input" "a"
       setValue el "ab"
       steps "a"
       readIORef writes `shouldReturn` []
       valueOf el `shouldReturn` Just (ScalarText "ab")
 
     it "writes nothing when the value changes to what the element already holds" $ do
-      (el, writes, steps) <- propMachine "a"
+      (el, writes, steps) <- propMachine "input" "a"
       -- The reader typed "ab", and the action's render catches up with it.
       setValue el "ab"
       steps "ab"
@@ -239,7 +245,7 @@ spec = describe "a controlled text field" $ do
       valueOf el `shouldReturn` Just (ScalarText "ab")
 
     it "writes a changed value the element does not hold, over the reader's edit" $ do
-      (el, writes, steps) <- propMachine "a"
+      (el, writes, steps) <- propMachine "input" "a"
       -- Two keys: the field holds "abc" when the first key's action
       -- renders "ab". That render writes, and the second key's render
       -- writes "abc" again; each write puts the caret at the end (not
@@ -250,13 +256,28 @@ spec = describe "a controlled text field" $ do
       readIORef writes `shouldReturn` [("value", ScalarText "ab"), ("value", ScalarText "abc")]
       valueOf el `shouldReturn` Just (ScalarText "abc")
 
--- | 'buildProp' over an @input@ in the in-memory DOM, rendered with a
--- @value@ of the first text, its writes logged: the element, the log, and
+    -- A select's choice also moves when its options change under the same
+    -- rendered value (hspec-halogen's Select example shows it in a
+    -- browser), so its value is compared with the element every time.
+    it "puts a select's rendered value back while it is unchanged, when the element holds another" $ do
+      (el, writes, steps) <- propMachine "select" "b"
+      setValue el "c"
+      steps "b"
+      readIORef writes `shouldReturn` [("value", ScalarText "b")]
+      valueOf el `shouldReturn` Just (ScalarText "b")
+
+    it "writes nothing to a select that holds its rendered value" $ do
+      (_, writes, steps) <- propMachine "select" "b"
+      steps "b"
+      readIORef writes `shouldReturn` []
+
+-- | 'buildProp' over an element of the tag in the in-memory DOM, rendered
+-- with a @value@ of the text, its writes logged: the element, the log, and
 -- a function that patches it with a @value@ of another text.
-propMachine :: Text -> IO (Element, IORef [(Text, PropScalar)], Text -> IO ())
-propMachine first = do
+propMachine :: Text -> Text -> IO (Element, IORef [(Text, PropScalar)], Text -> IO ())
+propMachine tag first = do
   doc <- N.newDocument
-  node <- runMemDOM (createElement Nothing (ElemName "input") (N.fromNative doc))
+  node <- runMemDOM (createElement Nothing (ElemName tag) (N.fromNative doc))
   writes <- newIORef []
   let run :: LoggedT MemDOM a -> IO a
       run (LoggedT r) = runMemDOM (runReaderT r writes)

@@ -11,6 +11,7 @@ module Test.Components
   , swapping
   , form
   , refusing
+  , choosing
   , guardedForm
   , pointing
   , linking
@@ -170,6 +171,22 @@ refusing =
         [ HH.input [HP.id "field", HP.value kept, HE.onValueInput identity]
         , HH.p [HP.id "kept"] [HH.text kept]
         , HH.p [HP.id "refused"] [HH.text (show refused)]
+        ]
+
+-- | A select that always renders the value @b@, over options a button
+-- reorders, unkeyed.
+choosing :: forall m. (Monad m) => H.Component H.VoidF () Void m
+choosing =
+  H.component
+    (\() -> pure ["a", "b", "c" :: Text])
+    render
+    [H.onAction put]
+  where
+    render :: [Text] -> H.ComponentHTML [Text] Empty m
+    render options =
+      HH.div_
+        [ HH.select [HP.id "choice", HP.value "b"] [HH.option_ [HH.text o] | o <- options]
+        , HH.button [HP.id "reorder", HE.onClick (const ["a", "c", "b"])] [HH.text "reorder"]
         ]
 
 -- | A form whose submission the component counts, which the page must not

@@ -96,6 +96,7 @@ test-suite hspec-halogen-test
     other-modules:    Example.Agreement
                       Example.Busy
                       Example.Caret
+                      Example.Choice
                       Example.Clock
                       Example.Counter
                       Example.Delegated
@@ -118,6 +119,7 @@ test-suite hspec-halogen-test
                       Test.Async
                       Test.Busy
                       Test.Caret
+                      Test.Choice
                       Test.Counter
                       Test.Delegated
                       Test.Digits

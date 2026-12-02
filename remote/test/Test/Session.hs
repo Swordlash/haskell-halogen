@@ -205,6 +205,19 @@ spec = describe "a session" $ do
     values patch `shouldBe` []
     Session.dispose session
 
+  it "sends a select's value again when its options change under it" $ do
+    (session, wire, ops, _) <- mounted choosing
+    choice <- required "select" (elementWithId ops "choice")
+    button <- required "button" (elementWithId ops "reorder")
+    listener <- required "listener" (listenerOn ops button "click")
+    -- The page's select keeps its second option selected as that option's
+    -- text becomes "c"; the session hears nothing of it, so it sends the
+    -- value, after the options, for the client to compare with the page's.
+    Session.receive session (clickOn listener button)
+    patch <- nextOps wire
+    [v | SetProperty n "value" v <- patch, n == choice] `shouldBe` [ScalarText "b"]
+    Session.dispose session
+
   it "gives a click's handler where the click was" $ do
     (session, wire, ops, _) <- mounted pointing
     button <- required "button" (elementWithId ops "point")

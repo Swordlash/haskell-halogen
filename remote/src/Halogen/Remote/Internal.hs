@@ -830,10 +830,18 @@ instance MonadAttributes RemoteDOM where
     atomicModifyIORef' node.props (\m -> (Map.insert name scalar m, ()))
     record (SetProperty node.ident name scalar)
 
+  -- A @select@'s @value@ is never taken as equal to the mirror's. The
+  -- reconciler compares a select's rendered value with the element on every
+  -- patch, because options reordered or replaced change what the page's
+  -- select shows with no event the session hears; the mirror cannot know
+  -- that, so the value is sent, and the client writes it only when the
+  -- page's select holds another.
   propertyEquals (PropName name) value el =
     nodeOf (elementValue el) >>= \case
       Nothing -> pure False
-      Just node -> (== Just (propScalar value)) . Map.lookup name <$> readIORef node.props
+      Just node
+        | name == "value", ElementNode _ (ElemName "select") <- node.kind -> pure False
+        | otherwise -> (== Just (propScalar value)) . Map.lookup name <$> readIORef node.props
 
   removeProperty (PropName name) el = withNode (elementValue el) $ \node -> do
     atomicModifyIORef' node.props (\m -> (Map.delete name m, ()))

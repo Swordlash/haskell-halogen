@@ -51,6 +51,11 @@ type EventMap m a = Map Text (DomEventListener m, MutVar (PrimState m) (HandlerO
 data PropState m a = PropState
   { events :: MutVar (PrimState m) (EventMap m a)
   , props :: Map Text (Prop a)
+  , select :: Maybe Bool
+  -- ^ Whether the element is a @select@ (see 'diffProp' for why that
+  -- matters to its @value@). It is asked once, at the first patch that
+  -- renders a @value@, so that an element without one never pays for the
+  -- question; 'Nothing' until then.
   }
 
 propToStrKey :: Prop i -> Text
@@ -85,6 +90,7 @@ buildProp emit el = renderProp
             PropState
               { events
               , props = ps1'
+              , select = Nothing
               }
       pure $ V.Step () state patchProp haltProp
 
@@ -92,7 +98,10 @@ buildProp emit el = renderProp
     patchProp state ps2 = do
       events <- newMutVar mempty
       let PropState {events = prevEvents, props = ps1} = state
-          onThese = diffProp prevEvents events
+      select <- case state.select of
+        Nothing | any rendersValue ps2 -> Just <$> isSelect
+        known -> pure known
+      let onThese = diffProp prevEvents events (select == Just True)
           onThis = removeProp prevEvents
           onThat = applyProp events
       props <- Util.diffWithKeyAndIxE ps1 ps2 propToStrKey onThese onThis onThat
@@ -100,8 +109,22 @@ buildProp emit el = renderProp
             PropState
               { events
               , props
+              , select
               }
       pure $ V.Step () nextState patchProp haltProp
+
+    rendersValue = \case
+      Property (PropName "value") _ -> True
+      _ -> False
+
+    -- An HTML @select@, by the name the backend gives the element: the
+    -- browser's @localName@, or the tag the in-memory DOM or remote's mirror
+    -- made it with.
+    isSelect :: m Bool
+    isSelect =
+      elementToNode el >>= nodeKind <&> \case
+        ElementKind ns (ElemName "select") -> maybe True (== Namespace "http://www.w3.org/1999/xhtml") ns
+        _ -> False
 
     haltProp state = do
       case M.lookup "ref" state.props of
@@ -162,12 +185,18 @@ buildProp emit el = renderProp
     diffProp
       :: MutVar (PrimState m) (EventMap m a)
       -> MutVar (PrimState m) (EventMap m a)
+      -> Bool
       -> Text
       -> Int
       -> Prop a
       -> Prop a
       -> m (Prop a)
-    diffProp prevEvents events _ _ v1 v2 = do
+    diffProp prevEvents events selectElement _ _ v1 v2 = do
+      let writeUnlessElementHolds :: forall v. PropName v -> PropValue v -> m (Prop a)
+          writeUnlessElementHolds prop val = do
+            isEqual <- propertyEquals prop val el
+            unless isEqual $ setProperty prop val el
+            pure v2
       case (v1, v2) of
         (Attribute _ _ val1, Attribute ns2 attr2 val2) ->
           if val1 == val2
@@ -183,7 +212,7 @@ buildProp emit el = renderProp
         --
         -- @value@ follows the same rule, as purescript-halogen-vdom's does,
         -- with one more check. The reader edits a field's @value@ (an
-        -- @input@, a @textarea@, a @select@), and the action that puts the
+        -- @input@, a @textarea@), and the action that puts the
         -- edit in the state runs later, on the component's loop. A render
         -- that comes first is of a state that has not seen the edit. Its
         -- value is the one rendered last, so it writes nothing, and the
@@ -206,13 +235,27 @@ buildProp emit el = renderProp
         -- second edit came before it ran: that action renders the text of
         -- the first edit, which differs from the last rendered one, and the
         -- second edit's action then writes its own text again.
+        --
+        -- A @select@ is the exception: its rendered @value@ is compared
+        -- with the element on every patch, as it was for every field
+        -- before. What a select shows depends on its options too, which the
+        -- program renders: options reordered or replaced under the same
+        -- rendered value leave the browser's choice on whichever option
+        -- node stays selected, and only a comparison with the element puts
+        -- the rendered choice back. A select has no caret to lose. Its
+        -- children are patched before its properties (see
+        -- "Halogen.VDom.DOM"), so the comparison sees the new options. The
+        -- price: a render of a state that has not seen the reader's choice
+        -- yet puts the old choice back for a moment, while the page is
+        -- busy; the choice itself is not lost, since the event's value is
+        -- read at the dispatch and the action's render sets it again.
         (Property _ val1, Property prop2 val2)
+          | prop2 == "value" && selectElement ->
+              writeUnlessElementHolds prop2 val2
           | propScalar val1 == propScalar val2 ->
               pure v2
-          | prop2 == "value" -> do
-              isEqual <- propertyEquals "value" val2 el
-              unless isEqual $ setProperty prop2 val2 el
-              pure v2
+          | prop2 == "value" ->
+              writeUnlessElementHolds prop2 val2
           | otherwise -> do
               setProperty prop2 val2 el
               pure v2
