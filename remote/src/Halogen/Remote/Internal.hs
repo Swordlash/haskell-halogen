@@ -113,7 +113,10 @@ import Halogen.VDom.DOM.Monad
   , MonadDOM (..)
   , PropScalar (..)
   , StorageKind (..)
+  , ValueKind (..)
+  , Written (..)
   , propScalar
+  , valueKind
   )
 import Halogen.VDom.Types (ElemName (..), Namespace (..), elementInstanceOf)
 import Protolude hiding (Handler, handle, join)
@@ -830,10 +833,33 @@ instance MonadAttributes RemoteDOM where
     atomicModifyIORef' node.props (\m -> (Map.insert name scalar m, ()))
     record (SetProperty node.ident name scalar)
 
+  -- The @value@ of a control the page moves on its own ('LiveValue' of
+  -- 'valueKind': a @select@, an @input@ of type @range@, @file@, @date@
+  -- and the like) is never taken as equal to the mirror's. The page moves
+  -- it without an event the session hears (options reordered, a range
+  -- clamped to its @max@), and the mirror holds only what was written and
+  -- what events reported, so the value is sent on every render of the
+  -- element, and the client writes it only when the page's element holds
+  -- another: for a select, one @prop@ operation per render. Any other
+  -- element's @value@ (a text field's, an option's, a button's) is compared
+  -- with the mirror, which is exact for it. The element's @type@ is read
+  -- from the mirror, as the program wrote it, its attributes before its
+  -- properties.
   propertyEquals (PropName name) value el =
     nodeOf (elementValue el) >>= \case
       Nothing -> pure False
-      Just node -> (== Just (propScalar value)) . Map.lookup name <$> readIORef node.props
+      Just node -> do
+        props <- readIORef node.props
+        live <- case node.kind of
+          ElementNode ns tag
+            | name == "value" -> do
+                attrs <- readIORef node.attrs
+                let written =
+                      [WrittenAttribute n v | ((Nothing, n), v) <- Map.toList attrs]
+                        <> [WrittenProperty n t | (n, ScalarText t) <- Map.toList props]
+                pure (valueKind ns tag written == LiveValue)
+          _ -> pure False
+        pure (not live && Map.lookup name props == Just (propScalar value))
 
   removeProperty (PropName name) el = withNode (elementValue el) $ \node -> do
     atomicModifyIORef' node.props (\m -> (Map.delete name m, ()))
@@ -930,8 +956,8 @@ query selector = below
 -- the caller's thread, which hands the component's action to its tree's
 -- loop. The mirror of the node it was heard on first takes the values the
 -- page reports its form controls hold, since a reader typing changes them
--- without the program's doing, and the reconciler compares a @value@ it
--- renders with the element's. An event for a listener the program no longer
+-- without the program's doing, and the reconciler compares a changed
+-- @value@ it renders with the element's before it writes it. An event for a listener the program no longer
 -- has (one whose removal crossed the wire after the event left) is dropped.
 deliver :: Recorder -> EventMessage -> Event -> IO ()
 deliver recorder message event = do

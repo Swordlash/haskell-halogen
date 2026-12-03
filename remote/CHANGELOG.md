@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+Changed behaviour, with core's: the session sends the `value` of a field
+the reader types text into (`TextField` of core's `valueKind`: a
+`textarea`, an `input` of a text type) only when the value the component
+renders differs from the one it rendered last, and then only when the
+mirror of the page does not hold it already. The `value` of a control the
+page moves on its own (`LiveValue`: a `select`, an `input` of type `file`,
+`range`, `color`, `date`, `datetime-local`, `month`, `week` or `time`) is
+sent on every render of it: the page can move it with no event the session
+hears (options reordered, a range clamped to its `max`), so the mirror
+cannot tell, and the client writes it only when the page's element holds
+another. That is one `prop` operation per render of a select, and none for
+its options. Any other element's `value` (an option's, a button's, a
+checkbox's) reflects what was written, and is sent only when the mirror
+does not hold it. Tags and the name of a `type` attribute are compared
+without regard to ASCII case, so an `INPUT` the program makes is the page's
+`input`, and `TYPE="range"` makes a range.
+A render of a state that has not seen a key the reader typed no longer
+sends the old text. An edit the component turns down while rendering the
+same value is no longer put back on the page. Over the wire the component
+cannot write the element itself (an assignment to an element's `value`
+does not cross), so it has to render a different value.
+
 The probe's answer carries the activity's new `asleep` count (core's
 `Halogen.Activity`), and `remote.js` passes it on to the page's probe and
 adds it into the sum there; an answer without it, from a program built

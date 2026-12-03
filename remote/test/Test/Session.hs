@@ -188,6 +188,59 @@ spec = describe "a session" $ do
     Session.liveNodes session `shouldReturn` nodes
     Session.dispose session
 
+  for_ ["input", "INPUT"] $ \tag -> it ("sends no value for an " <> toS tag <> " the reader typed in while the value rendered is unchanged, an edit turned down included") $ do
+    (session, wire, ops, _) <- mounted (refusingNamed tag)
+    field <- required "input" (elementWithId ops "field")
+    listener <- required "listener" (listenerOn ops field "input")
+    let values patch = [v | SetProperty n "value" v <- patch, n == field]
+    -- The action's own render: the value changes to what the page reports
+    -- the field holds, so nothing is sent.
+    Session.receive session (inputOn listener field "a")
+    (values <$> nextOps wire) `shouldReturn` []
+    -- An edit turned down: the component renders "a" again, the value
+    -- rendered last, and the page keeps "ax" (deliberate: no put-back).
+    Session.receive session (inputOn listener field "ax")
+    patch <- nextOps wire
+    [t | SetText _ t <- patch] `shouldBe` ["1"]
+    values patch `shouldBe` []
+    Session.dispose session
+
+  for_ ["select", "SELECT"] $ \tag -> it ("sends a " <> toS tag <> "'s value again when its options change under it") $ do
+    (session, wire, ops, _) <- mounted (choosingNamed tag)
+    choice <- required "select" (elementWithId ops "choice")
+    button <- required "button" (elementWithId ops "reorder")
+    listener <- required "listener" (listenerOn ops button "click")
+    -- The page's select keeps its second option selected as that option's
+    -- text becomes "c"; the session hears nothing of it, so it sends the
+    -- value, after the options, for the client to compare with the page's.
+    Session.receive session (clickOn listener button)
+    patch <- nextOps wire
+    [v | SetProperty n "value" v <- patch, n == choice] `shouldBe` [ScalarText "b"]
+    Session.dispose session
+
+  it "sends a select's own value once per render, and nothing for its options' values" $ do
+    (session, wire, ops, _) <- mounted picking
+    select <- required "select" (elementWithId ops "pick")
+    button <- required "button" (elementWithId ops "again")
+    listener <- required "listener" (listenerOn ops button "click")
+    for_ [1 :: Int, 2] $ \_ -> do
+      Session.receive session (clickOn listener button)
+      patch <- nextOps wire
+      -- The select's value is a live one: sent with every render. The
+      -- options' values reflect what was written, which the mirror holds.
+      [(n, v) | SetProperty n "value" v <- patch] `shouldBe` [(select, ScalarText "b")]
+    Session.dispose session
+
+  for_ ["type", "TYPE"] $ \attr -> it ("sends the value of an input whose " <> toS attr <> " attribute makes it a range on every render") $ do
+    (session, wire, ops, _) <- mounted (ranging attr)
+    range <- required "input" (elementWithId ops "range")
+    button <- required "button" (elementWithId ops "again")
+    listener <- required "listener" (listenerOn ops button "click")
+    Session.receive session (clickOn listener button)
+    patch <- nextOps wire
+    [v | SetProperty n "value" v <- patch, n == range] `shouldBe` [ScalarText "80"]
+    Session.dispose session
+
   it "gives a click's handler where the click was" $ do
     (session, wire, ops, _) <- mounted pointing
     button <- required "button" (elementWithId ops "point")

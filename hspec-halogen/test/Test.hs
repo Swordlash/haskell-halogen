@@ -13,11 +13,14 @@ import Test.Agreement qualified
 import Test.Async qualified
 #if defined(javascript_HOST_ARCH) || defined(wasm32_HOST_ARCH)
 import Test.Busy qualified
+import Test.Caret qualified
 import Test.Fields qualified
 import Test.Islands qualified
 import Test.Late qualified
 import Test.Window qualified
 #endif
+import Test.Choice qualified
+import Test.Controls qualified
 import Test.Counter qualified
 import Test.Delegated qualified
 import Test.Digits qualified
@@ -55,6 +58,8 @@ main = runBrowserTests $ parallel $ do
   describe "Family" (Test.Family.spec BrowserDOM)
   describe "Async" (Test.Async.spec BrowserDOM)
   describe "Reconciliation" (Test.Reconcile.spec BrowserDOM)
+  describe "A select's choice" (Test.Choice.spec BrowserDOM)
+  describe "Controls the page moves" (Test.Controls.spec BrowserDOM)
   describe "Dispatch" (Test.Dispatch.spec BrowserDOM)
   describe "Drag" (Test.Drag.spec BrowserDOM)
   describe "Editing" (Test.Editing.spec BrowserDOM)
@@ -73,6 +78,7 @@ main = runBrowserTests $ parallel $ do
   -- These need the browser's DOM ('MonadBrowserDOM'), which 'BrowserDOM'
   -- has only in a browser.
   describe "Busy" (Test.Busy.spec BrowserDOM)
+  describe "Caret" (Test.Caret.spec BrowserDOM)
   describe "Islands" (Test.Islands.spec BrowserDOM)
   describe "Embedded state" (Test.Hydrate.embedSpec BrowserDOM)
   describe "Refs across a replacement" (Test.Reconcile.refSpec BrowserDOM)

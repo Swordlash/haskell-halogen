@@ -51,6 +51,12 @@ type EventMap m a = Map Text (DomEventListener m, MutVar (PrimState m) (HandlerO
 data PropState m a = PropState
   { events :: MutVar (PrimState m) (EventMap m a)
   , props :: Map Text (Prop a)
+  , textField :: Maybe Bool
+  -- ^ Whether the element is a field the reader types text into
+  -- ('valueKind'; see 'diffProp' for why that matters to its @value@). It
+  -- is asked once, at the first patch that renders a @value@, so that an
+  -- element without one never pays for the question; 'Nothing' until then.
+  -- A later change of the element's @type@ is not followed.
   }
 
 propToStrKey :: Prop i -> Text
@@ -85,6 +91,7 @@ buildProp emit el = renderProp
             PropState
               { events
               , props = ps1'
+              , textField = Nothing
               }
       pure $ V.Step () state patchProp haltProp
 
@@ -92,7 +99,10 @@ buildProp emit el = renderProp
     patchProp state ps2 = do
       events <- newMutVar mempty
       let PropState {events = prevEvents, props = ps1} = state
-          onThese = diffProp prevEvents events
+      textField <- case state.textField of
+        Nothing | any rendersValue ps2 -> Just <$> isTextField ps2
+        known -> pure known
+      let onThese = diffProp prevEvents events (textField == Just True)
           onThis = removeProp prevEvents
           onThat = applyProp events
       props <- Util.diffWithKeyAndIxE ps1 ps2 propToStrKey onThese onThis onThat
@@ -100,8 +110,31 @@ buildProp emit el = renderProp
             PropState
               { events
               , props
+              , textField
               }
       pure $ V.Step () nextState patchProp haltProp
+
+    rendersValue = \case
+      Property (PropName "value") _ -> True
+      _ -> False
+
+    -- Whether the element is a field the reader types text into
+    -- ('valueKind'), by its namespace and tag as the backend gives them
+    -- (the browser's @namespaceURI@ and @localName@, the tag the in-memory
+    -- DOM or remote's mirror made it with) and the props it renders, which
+    -- give its @type@. The type is read from the props rather than the
+    -- element so that every backend answers alike: the in-memory DOM and
+    -- remote's mirror hold only what was written to them.
+    isTextField :: [Prop a] -> m Bool
+    isTextField ps =
+      elementToNode el >>= nodeKind <&> \case
+        ElementKind ns name -> valueKind ns name (mapMaybe written ps) == TextField
+        _ -> False
+
+    written = \case
+      Property (PropName n) v | ScalarText t <- propScalar v -> Just (WrittenProperty n t)
+      Attribute Nothing (AttrName n) t -> Just (WrittenAttribute n t)
+      _ -> Nothing
 
     haltProp state = do
       case M.lookup "ref" state.props of
@@ -162,12 +195,18 @@ buildProp emit el = renderProp
     diffProp
       :: MutVar (PrimState m) (EventMap m a)
       -> MutVar (PrimState m) (EventMap m a)
+      -> Bool
       -> Text
       -> Int
       -> Prop a
       -> Prop a
       -> m (Prop a)
-    diffProp prevEvents events _ _ v1 v2 = do
+    diffProp prevEvents events textField _ _ v1 v2 = do
+      let writeUnlessElementHolds :: forall v. PropName v -> PropValue v -> m (Prop a)
+          writeUnlessElementHolds prop val = do
+            isEqual <- propertyEquals prop val el
+            unless isEqual $ setProperty prop val el
+            pure v2
       case (v1, v2) of
         (Attribute _ _ val1, Attribute ns2 attr2 val2) ->
           if val1 == val2
@@ -181,17 +220,56 @@ buildProp emit el = renderProp
         -- undo whatever the page changed in between: classes a JavaScript
         -- widget added, or a checkbox the user ticked.
         --
-        -- @value@ is the exception, compared against the element itself on
-        -- every patch: the user edits it, so an unchanged rendered value is not
-        -- evidence that the element still holds it, and a component that turns
-        -- an edit down expects its value put back.
+        -- @value@ is compared with the element whenever it is rendered, as
+        -- the page moves it: options reordered under a @select@, a range
+        -- clamped to its @max@ and let go when the @max@ rises, a file
+        -- chosen. The rendered value is written when the element holds
+        -- another.
+        --
+        -- A field the reader types text into ('valueKind': a @textarea@,
+        -- an @input@ of a text type) is the exception, and follows the
+        -- first rule, as purescript-halogen-vdom's every @value@ does, with
+        -- one more check. The action that puts the reader's edit in the
+        -- state runs later, on the component's loop, and a render that
+        -- comes first is of a state that has not seen the edit. Its value
+        -- is the one rendered last, so it writes nothing, and the text and
+        -- the caret stay as the reader left them. When the rendered value
+        -- does change, it is written only if the element does not hold it
+        -- already: once the state has caught up with what the reader typed,
+        -- the write would only move the caret to the end.
+        --
+        -- What this gives up: an edit the component turns down without
+        -- changing the value it renders stays in the field, because that
+        -- render's value is the one rendered last. A component that turns
+        -- an edit down renders another value, or writes the element itself.
+        --
+        -- What this does not cover: a rendered value that changes while an
+        -- edit's action waits is written over the edit, and the caret goes
+        -- to the end. One case is a value the program sets itself (a reset,
+        -- a text from elsewhere): the edit's action, when it runs, stores
+        -- the text read at the edit's dispatch and writes it over the
+        -- program's. The other is the action of an earlier edit when a
+        -- second edit came before it ran: that action renders the text of
+        -- the first edit, which differs from the last rendered one, and the
+        -- second edit's action then writes its own text again.
+        --
+        -- The price for the other elements: a render of a state that has
+        -- not seen the reader's choice yet (a select, a range) puts the old
+        -- choice back for a moment while the page is busy. The choice is not
+        -- lost, since the event's value is read at the dispatch and the
+        -- action's render sets it again. An element's children are patched
+        -- before its properties (see "Halogen.VDom.DOM"), so the comparison
+        -- sees a select's new options. The properties of one element are
+        -- patched in the order the component renders them, so a range's
+        -- new @max@ is on the element when its @value@ is compared only if
+        -- the component renders @max@ first.
         (Property _ val1, Property prop2 val2)
-          | prop2 == "value" -> do
-              isEqual <- propertyEquals "value" val2 el
-              unless isEqual $ setProperty prop2 val2 el
-              pure v2
+          | prop2 == "value" && not textField ->
+              writeUnlessElementHolds prop2 val2
           | propScalar val1 == propScalar val2 ->
               pure v2
+          | prop2 == "value" ->
+              writeUnlessElementHolds prop2 val2
           | otherwise -> do
               setProperty prop2 val2 el
               pure v2

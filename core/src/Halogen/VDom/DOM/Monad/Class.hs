@@ -16,6 +16,10 @@ module Halogen.VDom.DOM.Monad.Class
   , propScalar
   , MonadDOM (..)
   , DomNodeKind (..)
+  , ValueKind (..)
+  , Written (..)
+  , valueKind
+  , textInputTypes
   , MonadAttributes (..)
   , MonadBrowserDOM (..)
   , StorageKind (..)
@@ -26,6 +30,7 @@ where
 
 import Control.Monad.Primitive (PrimMonad)
 import Control.Monad.Trans.Identity (IdentityT (..))
+import Data.Text qualified as Text
 import HPrelude
 import Halogen.VDom.DOM.HandlerOptions (HandlerOptions)
 import Halogen.VDom.Types
@@ -79,6 +84,93 @@ propScalar = \case
   BoolProp x -> ScalarBool x
   TxtProp x -> ScalarText x
   ViaTxtProp f x -> ScalarText (f x)
+
+-- | What a patch does with an element's rendered @value@, by the kind of
+-- element ('valueKind').
+data ValueKind
+  = -- | A field the reader types text into, with a caret: a @textarea@, or an
+    -- @input@ of one of the 'textInputTypes', of no type, or of a type the
+    -- browser does not know (which it treats as @text@). Its @value@ is
+    -- written only when the value rendered changes ("Halogen.VDom.DOM.Prop"),
+    -- so that a render of a state that has not seen the reader's key leaves
+    -- the key and the caret alone.
+    TextField
+  | -- | A control whose value the page moves without the reader typing and
+    -- without an event: a @select@ (options reordered or replaced under it),
+    -- and an @input@ of type @file@, @range@, @color@, @date@,
+    -- @datetime-local@, @month@, @week@ or @time@ (a range clamped to its
+    -- @max@, a value the browser sanitises, a file chosen). The reconciler
+    -- compares its rendered value with the element on every patch, and
+    -- remote's session sends it on every render, since its mirror cannot
+    -- see the page move it.
+    LiveValue
+  | -- | Any other element: an @option@, a @button@, an @li@, an @input@ of
+    -- type @hidden@, @checkbox@, @radio@, @submit@, @image@, @reset@ or
+    -- @button@, whose @value@ reflects what the program wrote and that no
+    -- reader changes; and every element outside HTML (SVG, MathML). The
+    -- reconciler compares its rendered value with the element on every patch,
+    -- as with a 'LiveValue'; remote's mirror is exact for it.
+    PlainValue
+  deriving stock (Eq, Show)
+
+-- | A property, or an attribute with no namespace, that an element is
+-- rendered with, by its name and its text value: where 'valueKind' reads an
+-- @input@'s @type@ from.
+data Written
+  = WrittenProperty Text Text
+  | WrittenAttribute Text Text
+
+-- | The kind of an element's @value@, from its namespace, its tag and what
+-- it is rendered with. The one place that classifies an element, for the
+-- reconciler and for remote's mirror alike.
+--
+-- An element is HTML when it has no namespace or the XHTML one. For HTML,
+-- the tag, the name of a @type@ attribute and the type's value are compared
+-- without regard to ASCII case, as the browser compares them (@INPUT@ is an
+-- @input@, @TYPE="Range"@ makes a range). A property's name is compared
+-- exactly: JavaScript's property names are case-sensitive, and a property
+-- @TYPE@ is not the element's @type@. When several of them give a type, the
+-- last one does.
+valueKind :: Maybe Namespace -> ElemName -> [Written] -> ValueKind
+valueKind ns (ElemName tag) written
+  | not html = PlainValue
+  | name == "textarea" = TextField
+  | name == "select" = LiveValue
+  | name == "input" = case asciiLower <$> type_ of
+      Just t
+        | t `elem` liveInputTypes -> LiveValue
+        | t `elem` plainInputTypes -> PlainValue
+      _ -> TextField
+  | otherwise = PlainValue
+  where
+    name = asciiLower tag
+    html = case ns of
+      Nothing -> True
+      Just (Namespace uri) -> uri == "http://www.w3.org/1999/xhtml"
+    type_ = lastMay (mapMaybe typeGiven written)
+    typeGiven = \case
+      WrittenProperty "type" v -> Just v
+      WrittenAttribute n v | asciiLower n == "type" -> Just v
+      _ -> Nothing
+    asciiLower = Text.map (\c -> if c >= 'A' && c <= 'Z' then chr (ord c + 32) else c)
+
+-- | The @type@s of an @input@ the reader types text into, with a caret:
+-- those to which the HTML specification applies the selection API or
+-- free text entry. An @input@ of no type, or of a type the browser does
+-- not know, is a @text@ input too ('valueKind').
+textInputTypes :: [Text]
+textInputTypes = ["text", "search", "url", "tel", "email", "password", "number"]
+
+-- | The @type@s of an @input@ whose value the page moves on its own: the
+-- HTML specification's value mode @filename@ (@file@), and the types of
+-- value mode @value@ that are not text fields.
+liveInputTypes :: [Text]
+liveInputTypes = ["file", "range", "color", "date", "datetime-local", "month", "week", "time"]
+
+-- | The @type@s of an @input@ whose @value@ reflects its attribute: the
+-- HTML specification's value modes @default@ and @default/on@.
+plainInputTypes :: [Text]
+plainInputTypes = ["hidden", "checkbox", "radio", "submit", "image", "reset", "button"]
 
 -- | What a node already in the tree is, as far as adopting it goes: what
 -- 'Halogen.VDom.DOM.hydrateVDom' compares with what a component renders

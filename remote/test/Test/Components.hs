@@ -10,6 +10,12 @@ module Test.Components
   , toggling
   , swapping
   , form
+  , refusing
+  , refusingNamed
+  , choosing
+  , choosingNamed
+  , picking
+  , ranging
   , guardedForm
   , pointing
   , linking
@@ -30,6 +36,7 @@ module Test.Components
 where
 
 import Control.Monad.UUID (MonadUUID)
+import DOM.HTML.Indexed qualified as I
 import Data.Row (Empty, (.+), type (.==))
 import Data.Row qualified as Row
 import Data.Text qualified as T
@@ -151,6 +158,87 @@ swapping =
         ]
 
 data Submitted = Submitted
+
+-- | A field that shows its text and keeps no @x@: an edit with one is
+-- counted and turned down, so the component renders the same text again.
+refusing :: forall m. (Monad m) => H.Component H.VoidF () Void m
+refusing = refusingNamed "input"
+
+-- | 'refusing', its field made with the tag given, which the page takes
+-- without regard to case.
+refusingNamed :: forall m. (Monad m) => Text -> H.Component H.VoidF () Void m
+refusingNamed tag =
+  H.component
+    (\() -> pure ("" :: Text, 0 :: Int))
+    render
+    [ H.onAction $ \typed -> modify $ \(kept, refused) ->
+        if T.any (== 'x') typed then (kept, refused + 1) else (typed, refused)
+    ]
+  where
+    render :: (Text, Int) -> H.ComponentHTML Text Empty m
+    render (kept, refused) =
+      HH.div_
+        [ HH.element @I.HTMLinput (HH.ElemName tag) [HP.id "field", HP.value kept, HE.onValueInput identity] []
+        , HH.p [HP.id "kept"] [HH.text kept]
+        , HH.p [HP.id "refused"] [HH.text (show refused)]
+        ]
+
+-- | A select that always renders the value @b@, over options a button
+-- reorders, unkeyed.
+choosing :: forall m. (Monad m) => H.Component H.VoidF () Void m
+choosing = choosingNamed "select"
+
+-- | 'choosing', its select made with the tag given, which the page takes
+-- without regard to case.
+choosingNamed :: forall m. (Monad m) => Text -> H.Component H.VoidF () Void m
+choosingNamed tag =
+  H.component
+    (\() -> pure ["a", "b", "c" :: Text])
+    render
+    [H.onAction put]
+  where
+    render :: [Text] -> H.ComponentHTML [Text] Empty m
+    render options =
+      HH.div_
+        [ HH.element @I.HTMLselect (HH.ElemName tag) [HP.id "choice", HP.value "b"] [HH.option_ [HH.text o] | o <- options]
+        , HH.button [HP.id "reorder", HE.onClick (const ["a", "c", "b"])] [HH.text "reorder"]
+        ]
+
+-- | A select that renders the value @b@ over three options that carry
+-- values of their own, and a button that renders it all again with
+-- nothing of it changed.
+picking :: forall m. (Monad m) => H.Component H.VoidF () Void m
+picking =
+  H.component
+    (\() -> pure (0 :: Int))
+    render
+    [H.onAction (\() -> modify (+ 1))]
+  where
+    render :: Int -> H.ComponentHTML () Empty m
+    render n =
+      HH.div_
+        [ HH.select [HP.id "pick", HP.value "b"] [HH.option [HP.value o] [HH.text o] | o <- ["a", "b", "c"]]
+        , HH.button [HP.id "again", HE.onClick (const ())] [HH.text "again"]
+        , HH.p [HP.id "renders"] [HH.text (show n)]
+        ]
+
+-- | An input whose type is given as an attribute of the name given (the
+-- browser takes it without regard to case), rendered with the value @80@,
+-- and a button that renders it again unchanged.
+ranging :: forall m. (Monad m) => Text -> H.Component H.VoidF () Void m
+ranging attr =
+  H.component
+    (\() -> pure (0 :: Int))
+    render
+    [H.onAction (\() -> modify (+ 1))]
+  where
+    render :: Int -> H.ComponentHTML () Empty m
+    render n =
+      HH.div_
+        [ HH.input [HP.id "range", HP.attr (HH.AttrName attr) "range", HP.value "80"]
+        , HH.button [HP.id "again", HE.onClick (const ())] [HH.text "again"]
+        , HH.p [HP.id "renders"] [HH.text (show n)]
+        ]
 
 -- | A form whose submission the component counts, which the page must not
 -- carry out itself (a navigation would end the test's page).
